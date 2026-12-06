@@ -1,0 +1,367 @@
+//! The event tap thread: feeds key-downs to the engine, runs hotkeys, carries out actions.
+
+use crate::hotkey::{CMD, CTRL, Command, DoubleShift, OPT, SHIFT};
+use crate::input_source::kTISNotifySelectedKeyboardInputSourceChanged;
+use crate::service::{Event, Inner, ServiceError};
+use crate::{inject, selection};
+use core_foundation::base::TCFType;
+use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
+use core_foundation::string::CFStringRef;
+use core_graphics::event::{
+    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType, CallbackResult, EventField,
+};
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSWorkspace;
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+use tabswitcher_core::engine::{Action, KeyInput};
+use tabswitcher_core::layout::Lang;
+use tabswitcher_core::text;
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+type NotificationCallback =
+    extern "C" fn(*mut c_void, *mut c_void, CFStringRef, *const c_void, *const c_void);
+
+unsafe extern "C" {
+    fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CFNotificationCenterGetDistributedCenter() -> *mut c_void;
+    fn CFNotificationCenterAddObserver(
+        center: *mut c_void,
+        observer: *const c_void,
+        callback: NotificationCallback,
+        name: CFStringRef,
+        object: *const c_void,
+        suspension_behavior: isize,
+    );
+    fn CFNotificationCenterRemoveEveryObserver(center: *mut c_void, observer: *const c_void);
+}
+
+const DELIVER_IMMEDIATELY: isize = 4;
+const LEFT_SHIFT: u16 = 56;
+const RIGHT_SHIFT: u16 = 60;
+
+/// Tap-thread state.
+struct State {
+    double: DoubleShift,
+    /// Frontmost app bundle id, refreshed on the reset paths only.
+    app: String,
+    /// A reset path ran: the app may activate only after it (⌘Tab, Dock click), so the next
+    /// plain key refreshes once more.
+    stale: bool,
+    t0: Instant,
+}
+
+/// Starts the tap thread; returns its run loop (for stopping) once the tap is live.
+pub(crate) fn spawn(inner: Arc<Inner>) -> Result<(CFRunLoop, JoinHandle<()>), ServiceError> {
+    let (tx, rx) = mpsc::channel();
+    let h = thread::Builder::new()
+        .name("tabswitcher-tap".into())
+        .spawn(move || run(inner, tx))
+        .map_err(|_| ServiceError::Tap)?;
+    match rx.recv() {
+        Ok(rl) => Ok((rl, h)),
+        Err(_) => {
+            let _ = h.join();
+            Err(ServiceError::Tap)
+        }
+    }
+}
+
+fn run(inner: Arc<Inner>, ready: mpsc::Sender<CFRunLoop>) {
+    let port = Arc::new(AtomicPtr::new(std::ptr::null_mut()));
+    let st = RefCell::new(State {
+        double: DoubleShift::default(),
+        app: frontmost_app(),
+        stale: false,
+        t0: Instant::now(),
+    });
+    let (i, p) = (inner.clone(), port.clone());
+    let Ok(tap) = CGEventTap::new(
+        CGEventTapLocation::Session,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::Default,
+        vec![
+            CGEventType::KeyDown,
+            CGEventType::FlagsChanged,
+            CGEventType::LeftMouseDown,
+            CGEventType::RightMouseDown,
+            CGEventType::OtherMouseDown,
+        ],
+        move |proxy, ty, ev| callback(&i, &st, &p, proxy, ty, ev),
+    ) else {
+        return;
+    };
+    port.store(
+        tap.mach_port().as_concrete_TypeRef() as *mut c_void,
+        Relaxed,
+    );
+    let Ok(src) = tap.mach_port().create_runloop_source(0) else {
+        return;
+    };
+    let rl = CFRunLoop::get_current();
+    // SAFETY: reading a CF constant.
+    rl.add_source(&src, unsafe { kCFRunLoopCommonModes });
+    tap.enable();
+    let observer = Arc::as_ptr(&inner) as *const c_void;
+    // SAFETY: plain getter of the shared center.
+    let center = unsafe { CFNotificationCenterGetDistributedCenter() };
+    // Delivered on the main run loop (checked on macOS 26), not this one; `observer` stays
+    // valid until removed below because this thread holds `inner`.
+    // SAFETY: valid center, callback and framework constant name.
+    unsafe {
+        CFNotificationCenterAddObserver(
+            center,
+            observer,
+            on_source_changed,
+            kTISNotifySelectedKeyboardInputSourceChanged,
+            std::ptr::null(),
+            DELIVER_IMMEDIATELY,
+        );
+    }
+    if ready.send(rl).is_ok() {
+        CFRunLoop::run_current();
+    }
+    // SAFETY: same center and observer as registered above.
+    unsafe { CFNotificationCenterRemoveEveryObserver(center, observer) };
+}
+
+extern "C" fn on_source_changed(
+    _center: *mut c_void,
+    observer: *mut c_void,
+    _name: CFStringRef,
+    _object: *const c_void,
+    _info: *const c_void,
+) {
+    // SAFETY: `observer` is the `Inner` registered in `run`, alive until it is unregistered.
+    let inner = unsafe { &*(observer as *const Inner) };
+    // On the main thread, where TIS calls belong.
+    inner.refresh_layout();
+}
+
+fn frontmost_app() -> String {
+    autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .and_then(|a| a.bundleIdentifier())
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    })
+}
+
+fn keycode(ev: &CGEvent) -> u16 {
+    ev.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16
+}
+
+fn mods(fl: CGEventFlags) -> u8 {
+    [
+        (CGEventFlags::CGEventFlagShift, SHIFT),
+        (CGEventFlags::CGEventFlagControl, CTRL),
+        (CGEventFlags::CGEventFlagAlternate, OPT),
+        (CGEventFlags::CGEventFlagCommand, CMD),
+    ]
+    .into_iter()
+    .filter(|&(f, _)| fl.contains(f))
+    .fold(0, |m, (_, b)| m | b)
+}
+
+fn callback(
+    inner: &Arc<Inner>,
+    st: &RefCell<State>,
+    port: &AtomicPtr<c_void>,
+    proxy: CGEventTapProxy,
+    ty: CGEventType,
+    ev: &CGEvent,
+) -> CallbackResult {
+    if let CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput = ty {
+        // SAFETY: the port of the live tap that delivered this event.
+        unsafe { CGEventTapEnable(port.load(Relaxed), true) };
+        return CallbackResult::Keep;
+    }
+    if ev.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == inject::TAG {
+        return CallbackResult::Keep;
+    }
+    let st = &mut *st.borrow_mut();
+    match ty {
+        CGEventType::KeyDown => key_down(inner, st, proxy, ev),
+        CGEventType::FlagsChanged => {
+            flags_changed(inner, st, proxy, ev);
+            CallbackResult::Keep
+        }
+        _ => {
+            // Mouse down: the caret may have moved.
+            st.double.interrupt();
+            refresh(inner, st, true);
+            inner.engine.lock().unwrap().on_reset();
+            CallbackResult::Keep
+        }
+    }
+}
+
+/// Re-reads the frontmost app (resetting the engine if it changed) and the layout.
+/// `again`: called from a reset path, so refresh once more on the next plain key.
+fn refresh(inner: &Arc<Inner>, st: &mut State, again: bool) {
+    st.stale = again;
+    let app = frontmost_app();
+    if app != st.app {
+        inner.engine.lock().unwrap().on_reset();
+        st.app = app;
+    }
+    inner.refresh_layout_async();
+}
+
+fn key_down(
+    inner: &Arc<Inner>,
+    st: &mut State,
+    proxy: CGEventTapProxy,
+    ev: &CGEvent,
+) -> CallbackResult {
+    st.double.interrupt();
+    let keycode = keycode(ev);
+    let fl = ev.get_flags();
+    let m = mods(fl);
+    let hotkey = inner.hotkeys.lock().unwrap().combo(m, keycode);
+    if let Some(cmd) = hotkey {
+        if ev.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0 {
+            command(inner, cmd, proxy);
+        }
+        return CallbackResult::Drop;
+    }
+    // SAFETY: plain query.
+    if unsafe { IsSecureEventInputEnabled() } != 0 {
+        inner.engine.lock().unwrap().on_reset();
+        return CallbackResult::Keep;
+    }
+    let k = KeyInput {
+        keycode,
+        shift: m & SHIFT != 0,
+        caps: fl.contains(CGEventFlags::CGEventFlagAlphaShift),
+        cmd: m & CMD != 0,
+        ctrl: m & CTRL != 0,
+        opt: m & OPT != 0,
+    };
+    if k.cmd || k.ctrl || st.stale {
+        refresh(inner, st, k.cmd || k.ctrl);
+    }
+    let Some(layout) = inner.layout() else {
+        inner.engine.lock().unwrap().on_reset();
+        return CallbackResult::Keep;
+    };
+    let action = inner.engine.lock().unwrap().on_key(k, layout, &st.app);
+    perform(inner, action, proxy, Some(ev))
+}
+
+fn flags_changed(inner: &Arc<Inner>, st: &mut State, proxy: CGEventTapProxy, ev: &CGEvent) {
+    let fl = ev.get_flags();
+    let fired = if matches!(keycode(ev), LEFT_SHIFT | RIGHT_SHIFT) && mods(fl) & !SHIFT == 0 {
+        let t = st.t0.elapsed().as_millis() as u64;
+        st.double
+            .shift(fl.contains(CGEventFlags::CGEventFlagShift), t)
+    } else {
+        st.double.interrupt();
+        false
+    };
+    if !fired {
+        return;
+    }
+    let cmd = inner.hotkeys.lock().unwrap().double_shift();
+    if let Some(cmd) = cmd {
+        command(inner, cmd, proxy);
+    }
+}
+
+fn command(inner: &Arc<Inner>, cmd: Command, proxy: CGEventTapProxy) {
+    match cmd {
+        Command::ConvertLast => {
+            if let Some(layout) = inner.layout() {
+                let a = inner.engine.lock().unwrap().on_convert_last(layout);
+                perform(inner, a, proxy, None);
+            }
+        }
+        Command::Pause => inner.toggle_pause(),
+        _ => selection_command(inner, cmd),
+    }
+}
+
+/// Carries out an engine action inside the callback. `original` is the triggering key-down,
+/// None for convert-last.
+fn perform(
+    inner: &Inner,
+    action: Action,
+    proxy: CGEventTapProxy,
+    original: Option<&CGEvent>,
+) -> CallbackResult {
+    let Action::Replace {
+        delete,
+        insert,
+        switch_to,
+        repost,
+    } = action
+    else {
+        return CallbackResult::Keep;
+    };
+    let layout = switch_to.or(inner.layout()).unwrap_or(Lang::En);
+    if let Some(l) = switch_to {
+        inner.switch_layout(l);
+    }
+    let trigger = original.filter(|_| repost).map(|e| {
+        let fl = e.get_flags();
+        (
+            keycode(e),
+            fl.contains(CGEventFlags::CGEventFlagShift),
+            fl.contains(CGEventFlags::CGEventFlagAlphaShift),
+        )
+    });
+    let steps = inject::plan(delete, &insert, trigger, layout, &inner.keymap);
+    inject::post(&steps, Some(proxy), original, inner.delay_us.load(Relaxed));
+    if let Some(l) = switch_to {
+        let from = inner.keymap.convert(&insert, l, l.other());
+        inner.emit(Event::Switched {
+            from,
+            to: insert,
+            lang: l,
+        });
+    }
+    if trigger.is_some() {
+        CallbackResult::Drop
+    } else {
+        CallbackResult::Keep
+    }
+}
+
+/// Convert selection / transliterate / toggle case on a worker thread (AX and ⌘C are slow).
+/// A hotkey pressed while one is running is ignored.
+fn selection_command(inner: &Arc<Inner>, cmd: Command) {
+    if inner.selecting.swap(true, Relaxed) {
+        return;
+    }
+    let inner = inner.clone();
+    thread::spawn(move || {
+        let mut lang = None;
+        selection::replace(
+            |t| match cmd {
+                Command::Transliterate => text::transliterate_ru_en(t),
+                Command::ToggleCase => text::toggle_case(t),
+                _ => {
+                    let (s, l) = text::convert_selection(&inner.keymap, &inner.detector, t);
+                    lang = Some(l);
+                    s
+                }
+            },
+            inner.delay_us.load(Relaxed),
+        );
+        if let Some(l) = lang {
+            inner.switch_layout(l);
+        }
+        inner.engine.lock().unwrap().on_reset();
+        inner.selecting.store(false, Relaxed);
+    });
+}
