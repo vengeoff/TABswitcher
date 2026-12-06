@@ -8,4 +8,5 @@ license.workspace = true
 name = "tabswitcher_core"
 
 [dependencies]
+fst = "0.4"
 serde = { version = "1", features = ["derive"] }

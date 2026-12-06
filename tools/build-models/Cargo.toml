@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 fst = "0.4"
+tabswitcher-core = { path = "../../crates/core" }

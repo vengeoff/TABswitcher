@@ -2,6 +2,8 @@ use fst::MapBuilder;
 use std::collections::BTreeMap;
 use std::{env, fs, io::BufWriter, path::Path};
 
+mod gen_eval;
+
 const TOP_WORDS: usize = 200_000;
 const K: f64 = 0.1;
 const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
@@ -38,8 +40,8 @@ fn cost(tri_weight: f64, ctx_weight: f64, v: f64) -> u64 {
     (-((tri_weight + K) / (ctx_weight + K * v)).log10() * 1000.0).round() as u64
 }
 
-/// Top words by count (ties: word bytes ascending), filtered to the language alphabet.
-fn parse(text: &str, lang: &Lang) -> Vec<(String, u64)> {
+/// All words filtered to the language alphabet, by count descending (ties: word bytes ascending).
+fn ranked(text: &str, lang: &Lang) -> Vec<(String, u64)> {
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     for line in text.lines() {
         let Some((w, n)) = line.split_once(' ') else {
@@ -55,8 +57,14 @@ fn parse(text: &str, lang: &Lang) -> Vec<(String, u64)> {
     }
     let mut v: Vec<_> = counts.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+/// Top words by count, sorted by word for the fst builder.
+fn parse(text: &str, lang: &Lang) -> Vec<(String, u64)> {
+    let mut v = ranked(text, lang);
     v.truncate(TOP_WORDS);
-    v.sort(); // sorted by word for the fst builder
+    v.sort();
     v
 }
 
@@ -96,8 +104,14 @@ fn write_fst<V: Copy + Into<u64>>(path: &Path, map: impl Iterator<Item = (String
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if let [_, cmd, corpus, assets, out] = &args[..]
+        && cmd == "gen-eval"
+    {
+        return gen_eval::run(corpus, assets, out);
+    }
     let [_, corpus, out] = &args[..] else {
         eprintln!("usage: build-models <corpus> <out-dir>");
+        eprintln!("       build-models gen-eval <corpus> <assets> <out.tsv>");
         std::process::exit(2);
     };
     fs::create_dir_all(out).unwrap();
