@@ -126,6 +126,10 @@ pub trait Evidence {
     fn app_prior(&self, _app: &str, _lang: Lang) -> f32 {
         0.5
     }
+    /// True when `prefix_lower` starts an exception word (no early switch toward it).
+    fn is_exception_prefix(&self, _prefix_lower: &str) -> bool {
+        false
+    }
 }
 
 pub const LEARNED_K: u32 = 4;
@@ -142,7 +146,7 @@ fn is_letter(c: char, lang: Lang) -> bool {
 }
 
 /// Lowercase, strip outer non-letters; false when a non-letter other than `-` (and `'` for EN) is left inside.
-fn clean(word: &str, lang: Lang) -> (String, bool) {
+pub(crate) fn clean(word: &str, lang: Lang) -> (String, bool) {
     let lower = word.to_lowercase();
     let w = lower.trim_matches(|c| !is_letter(c, lang));
     let ok = w
@@ -278,7 +282,10 @@ impl Detector {
         if !(t_ok && o_ok && t.chars().count() == n && o.chars().count() == n) {
             return false;
         }
-        if ev.is_exception(&t) || ev.learned(&t, typed_lang) >= LEARNED_K {
+        if ev.is_exception(&t)
+            || ev.is_exception_prefix(&t)
+            || ev.learned(&t, typed_lang) >= LEARNED_K
+        {
             return false;
         }
         let (tm, om) = (self.model(typed_lang), self.model(other_lang));
