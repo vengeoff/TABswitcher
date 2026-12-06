@@ -1604,6 +1604,7 @@ en	wtf	keep	default
 en	wth	keep	default
 en	omg	keep	default
 en	omfg	keep	default
+en	vs	keep	default
 ru	перезарядка	keep	dict
 en	gthtpfhzlrf	switch	dict
 ru	стью	keep	dict
@@ -3077,7 +3078,13 @@ en	well-known	keep	hand
 en	brb	keep	hand
 en	omg	keep	hand
 en	ok	keep	hand
-en	ns	keep	hand
+en	ns	switch	hand
+en	''	keep	hand
+en	""	keep	hand
+en	'''	keep	hand
+en	"""	keep	hand
+en	"'	keep	hand
+en	"{	keep	hand
 en	it.	keep	hand
 en	at.	keep	hand
 en	vs.	keep	hand

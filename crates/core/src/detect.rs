@@ -217,7 +217,9 @@ impl Detector {
         let other_lang = typed_lang.other();
         let ((t, t_ok), (o, o_ok)) = (clean(typed, typed_lang), clean(other, other_lang));
         let (tn, on) = (t.chars().count(), o.chars().count());
-        if tn.max(on) <= 1 {
+        // Typed needs a letter of its own; the length rule uses the longer reading because outer
+        // typed punctuation can be letters of the other layout (`'nj` -> `это`).
+        if tn == 0 || tn.max(on) <= 1 {
             return Keep;
         }
         if ev.is_exception(&t) || ev.learned(&t, typed_lang) >= LEARNED_K {
@@ -272,7 +274,7 @@ impl Detector {
         }
         let other_lang = typed_lang.other();
         let ((t, t_ok), (o, o_ok)) = (clean(typed, typed_lang), clean(other, other_lang));
-        // Both readings must be pure letters: no stripping, nothing implausible.
+        // Both readings must be pure letters: no stripping, nothing implausible (so typed has >= PREFIX_MIN letters).
         if !(t_ok && o_ok && t.chars().count() == n && o.chars().count() == n) {
             return false;
         }
@@ -280,9 +282,9 @@ impl Detector {
             return false;
         }
         let (tm, om) = (self.model(typed_lang), self.model(other_lang));
-        !tm.has_prefix(&t, 0)
+        (impossible(&t, typed_lang) || tm.costs(&t, false).1 >= PREFIX_TRI_COST)
+            && !tm.has_prefix(&t, 0)
             && om.has_prefix(&o, om.top_prefix)
-            && (impossible(&t, typed_lang) || tm.costs(&t, false).1 >= PREFIX_TRI_COST)
     }
 }
 
@@ -347,6 +349,28 @@ mod tests {
     fn single_letter_keeps() {
         assert_eq!(d("f", En, "а"), Keep);
         assert_eq!(d(";", En, "ж"), Keep);
+    }
+
+    #[test]
+    fn punctuation_only_keeps() {
+        for (typed, other) in [
+            ("''", "ээ"),
+            ("\"\"", "ЭЭ"),
+            ("'''", "эээ"),
+            ("\"\"\"", "ЭЭЭ"),
+            ("\"'", "Ээ"),
+            ("\"{", "ЭХ"),
+        ] {
+            assert_eq!(d(typed, En, other), Keep, "{typed}");
+        }
+        assert!(!D.decide_prefix("''''", En, "ээээ", &NoEv));
+    }
+
+    #[test]
+    fn one_typed_letter_follows_the_longer_reading() {
+        // `[f`: one EN letter, but both keys are Russian letters; "ха" is not a top-100 word.
+        assert_eq!(d("[f", En, "ха"), Keep);
+        assert_eq!(d("'nj", En, "это"), Switch);
     }
 
     #[test]
