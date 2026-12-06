@@ -1,0 +1,327 @@
+use super::*;
+use crate::detect::LEARNED_K;
+use crate::engine::{Action, Engine, KeyInput};
+use crate::layout::KeyMap;
+use crate::settings::Settings;
+use Lang::*;
+
+fn empty() -> Data {
+    Data {
+        settings: Settings::default(),
+        exceptions: vec![],
+        autoreplace: vec![],
+        learned: vec![],
+        app_prior: vec![],
+        warnings: vec![],
+    }
+}
+
+fn user() -> UserData {
+    UserData::from_data(&empty())
+}
+
+fn out(u: &UserData) -> Data {
+    let mut d = empty();
+    u.write_into(&mut d);
+    d
+}
+
+#[test]
+fn undo_and_manual_add_half_k() {
+    let mut u = user();
+    u.undo("ghbdtn", En);
+    assert_eq!(u.learned("ghbdtn", En), LEARNED_K / 2);
+    u.undo("ghbdtn", En);
+    assert_eq!(u.learned("ghbdtn", En), LEARNED_K);
+    u.manual("привет", Ru);
+    assert_eq!(u.learned("привет", Ru), LEARNED_K / 2);
+    assert_eq!(u.learned("привет", En), 0);
+}
+
+#[test]
+fn accepted_promotes_unknown_word_after_k() {
+    let mut u = user();
+    for _ in 0..LEARNED_K - 1 {
+        u.accepted("ghbdtn", En, "app");
+    }
+    assert_eq!(u.learned("ghbdtn", En), 0);
+    assert!(out(&u).learned.is_empty(), "pending is memory-only");
+    u.accepted("ghbdtn", En, "app");
+    assert_eq!(u.learned("ghbdtn", En), LEARNED_K);
+    assert_eq!(out(&u).learned, [("ghbdtn".into(), En, LEARNED_K)]);
+}
+
+#[test]
+fn accepted_dictionary_word_is_not_learned() {
+    let mut u = user();
+    for _ in 0..10 {
+        u.accepted("hello", En, "app");
+        u.accepted("привет", Ru, "app");
+    }
+    assert!(out(&u).learned.is_empty());
+    assert_eq!(u.pending.len(), 0);
+}
+
+#[test]
+fn privacy_filter_blocks_persisting() {
+    let mut u = user();
+    let long = "a".repeat(25);
+    for w in [
+        "a",
+        "ab1",
+        "pass-word",
+        "пароль",
+        long.as_str(),
+        "x y",
+        "p@ss",
+    ] {
+        for _ in 0..LEARNED_K {
+            u.accepted(w, En, "app");
+        }
+        u.undo(w, En);
+        u.manual(w, En);
+    }
+    // Cyrillic letters are fine for RU, Latin ones are not.
+    u.undo("ghbdtn", Ru);
+    u.manual("п", Ru);
+    assert!(out(&u).learned.is_empty());
+    u.undo("ab", En);
+    u.undo(&"a".repeat(24), En);
+    assert_eq!(out(&u).learned.len(), 2);
+}
+
+#[test]
+fn learning_off_is_noop() {
+    let mut d = empty();
+    d.settings.learning = false;
+    let mut u = UserData::from_data(&d);
+    u.undo("ghbdtn", En);
+    u.manual("ghbdtn", En);
+    for _ in 0..LEARNED_K {
+        u.accepted("ghbdtn", En, "app");
+    }
+    assert_eq!(u.learned("ghbdtn", En), 0);
+    assert_eq!(u.app_prior("app", En), 0.5);
+    assert!(!u.take_dirty());
+    // Turning it on later works; turning it off drops pending progress.
+    u.set_learning(true);
+    u.undo("ghbdtn", En);
+    assert_eq!(u.learned("ghbdtn", En), LEARNED_K / 2);
+}
+
+#[test]
+fn app_prior_formula() {
+    let mut u = user();
+    assert_eq!(u.app_prior("a", En), 0.5);
+    for _ in 0..3 {
+        u.accepted("hello", En, "a");
+    }
+    u.accepted("привет", Ru, "a");
+    assert_eq!(u.app_prior("a", En), 4.0 / 6.0);
+    assert_eq!(u.app_prior("a", Ru), 2.0 / 6.0);
+    assert_eq!(u.app_prior("b", Ru), 0.5);
+}
+
+#[test]
+fn counts_saturate() {
+    let mut d = empty();
+    d.learned = vec![("ghbdtn".into(), En, u32::MAX - 1)];
+    d.app_prior = vec![("a".into(), u32::MAX, u32::MAX)];
+    let mut u = UserData::from_data(&d);
+    u.undo("ghbdtn", En);
+    assert_eq!(u.learned("ghbdtn", En), u32::MAX);
+    u.accepted("hello", En, "a");
+    assert_eq!(out(&u).app_prior, [("a".into(), u32::MAX, u32::MAX)]);
+    assert!((u.app_prior("a", En) - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn learned_cap_evicts_lowest_count_then_largest_key() {
+    let mut d = empty();
+    d.learned = (0..LEARNED_CAP - 2)
+        .map(|i| (format!("w{i}"), En, 5))
+        .chain([("aaa".into(), En, 1), ("zzz".into(), En, 1)])
+        .collect();
+    let mut u = UserData::from_data(&d);
+    u.manual("newword", En);
+    let rows = u.learned_rows();
+    assert_eq!(rows.len(), LEARNED_CAP);
+    assert!(rows.iter().any(|r| r.0 == "newword"));
+    assert!(rows.iter().any(|r| r.0 == "aaa"));
+    assert!(!rows.iter().any(|r| r.0 == "zzz"));
+}
+
+#[test]
+fn exceptions_crud_and_prefix() {
+    let mut u = user();
+    assert!(u.add_exception("  SSH ").is_ok());
+    u.add_exception("kubectl").unwrap();
+    assert!(u.add_exception("two words").is_err());
+    assert!(u.add_exception("").is_err());
+    assert_eq!(u.exceptions(), ["kubectl", "ssh"]);
+    assert!(u.is_exception("ssh"));
+    assert!(!u.is_exception("ss"));
+    assert!(u.is_exception_prefix("ku"));
+    assert!(u.is_exception_prefix("ssh"));
+    assert!(!u.is_exception_prefix("sshh"));
+    assert!(!u.is_exception_prefix("kz"));
+    assert!(!u.is_exception_prefix("a"));
+    u.remove_exception("SSH");
+    assert!(!u.is_exception("ssh"));
+    assert!(!u.is_exception_prefix("ss"));
+}
+
+#[test]
+fn autoreplace_crud_and_case_insensitive_lookup() {
+    let mut u = user();
+    u.set_autoreplace("  BTW ", "by the way").unwrap();
+    assert_eq!(u.autoreplace("BTW").as_deref(), Some("by the way"));
+    assert_eq!(u.autoreplace("btw").as_deref(), Some("by the way"));
+    assert_eq!(u.autoreplace("bt"), None);
+    assert!(u.set_autoreplace("a b", "x").is_err());
+    assert!(u.set_autoreplace("x", "  ").is_err());
+    u.set_autoreplace("btw", "By The Way").unwrap();
+    assert_eq!(u.autoreplace_pairs(), [("btw".into(), "By The Way".into())]);
+    u.remove_autoreplace("BTW");
+    assert_eq!(u.autoreplace("btw"), None);
+}
+
+#[test]
+fn forget_and_clear_learned() {
+    let mut u = user();
+    u.undo("ghbdtn", En);
+    u.undo("привет", Ru);
+    u.accepted("qwxz", En, "a");
+    u.forget_learned("GHBDTN", En);
+    assert_eq!(u.learned("ghbdtn", En), 0);
+    assert_eq!(u.learned("привет", Ru), LEARNED_K / 2);
+    u.forget_learned("qwxz", En);
+    for _ in 0..LEARNED_K - 1 {
+        u.accepted("qwxz", En, "a");
+    }
+    assert_eq!(u.learned("qwxz", En), 0, "forget also resets pending");
+    u.clear_learned();
+    assert!(u.learned_rows().is_empty());
+    for _ in 0..LEARNED_K {
+        u.accepted("qwxz", En, "a");
+    }
+    assert_eq!(u.learned("qwxz", En), LEARNED_K, "pending was cleared too");
+}
+
+#[test]
+fn every_mutation_sets_dirty() {
+    let mut u = user();
+    assert!(!u.take_dirty());
+    type Op = Box<dyn Fn(&mut UserData)>;
+    let ops: Vec<Op> = vec![
+        Box::new(|u| u.add_exception("abc").unwrap()),
+        Box::new(|u| u.remove_exception("abc")),
+        Box::new(|u| u.set_autoreplace("a", "b").unwrap()),
+        Box::new(|u| u.remove_autoreplace("a")),
+        Box::new(|u| u.undo("ghbdtn", En)),
+        Box::new(|u| u.manual("ghbdtn", En)),
+        Box::new(|u| u.accepted("hello", En, "a")),
+        Box::new(|u| u.forget_learned("ghbdtn", En)),
+        Box::new(|u| {
+            u.manual("ghbdtn", En);
+            u.take_dirty();
+            u.clear_learned();
+        }),
+    ];
+    for op in ops {
+        op(&mut u);
+        assert!(u.take_dirty());
+        assert!(!u.take_dirty());
+    }
+}
+
+#[test]
+fn from_data_write_into_round_trip() {
+    let mut d = empty();
+    d.exceptions = vec!["ssh".into(), "kubectl".into()];
+    d.autoreplace = vec![("btw".into(), "By The Way".into())];
+    d.learned = vec![("ghbdtn".into(), En, 4), ("привет".into(), Ru, 2)];
+    d.app_prior = vec![("com.a".into(), 3, 7)];
+    d.warnings = vec!["keep me".into()];
+    d.settings.sound = true;
+    let u = UserData::from_data(&d);
+    let mut back = empty();
+    back.settings.sound = false;
+    back.warnings = vec!["other".into()];
+    u.write_into(&mut back);
+    assert_eq!(back.exceptions, ["kubectl", "ssh"]);
+    assert_eq!(back.autoreplace, d.autoreplace);
+    assert_eq!(
+        back.learned,
+        [("ghbdtn".into(), En, 4), ("привет".into(), Ru, 2)]
+    );
+    assert_eq!(back.app_prior, d.app_prior);
+    assert!(!back.settings.sound, "settings untouched");
+    assert_eq!(back.warnings, ["other"], "warnings untouched");
+}
+
+#[test]
+fn learning_flag_comes_from_settings() {
+    let mut d = empty();
+    d.settings.learning = false;
+    let mut u = UserData::from_data(&d);
+    u.undo("ghbdtn", En);
+    assert_eq!(u.learned("ghbdtn", En), 0);
+}
+
+#[test]
+fn engine_stops_switching_after_two_undos() {
+    let km = KeyMap::us_russian();
+    let mut e = Engine::new(
+        KeyMap::us_russian(),
+        Detector::embedded(),
+        Settings {
+            early_switch: false,
+            ..Settings::default()
+        },
+        Box::new(user()),
+    );
+    let mut layout = En;
+    let typ = |e: &mut Engine, layout: &mut Lang, s: &str| {
+        let mut last = Action::None;
+        for c in s.chars() {
+            let (keycode, shift) = match c {
+                ' ' => (49, false),
+                _ => km.key_for(En, c).unwrap(),
+            };
+            let k = KeyInput {
+                keycode,
+                shift,
+                ..KeyInput::default()
+            };
+            last = e.on_key(k, *layout, "com.test");
+            if let Action::Replace {
+                switch_to: Some(l), ..
+            } = last
+            {
+                *layout = l;
+            }
+        }
+        last
+    };
+    for _ in 0..2 {
+        let a = typ(&mut e, &mut layout, "ghbdtn ");
+        assert!(matches!(
+            a,
+            Action::Replace {
+                switch_to: Some(Ru),
+                ..
+            }
+        ));
+        let a = e.on_convert_last(layout);
+        assert!(matches!(
+            a,
+            Action::Replace {
+                switch_to: Some(En),
+                ..
+            }
+        ));
+        layout = En;
+    }
+    assert_eq!(typ(&mut e, &mut layout, "ghbdtn "), Action::None);
+}

@@ -186,6 +186,11 @@ impl Detector {
         }
     }
 
+    /// Exact dictionary lookup (with the `ё` -> `е` fallback `decide` uses).
+    pub fn is_dict_word(&self, word_lower: &str, lang: Lang) -> bool {
+        self.model(lang).count(word_lower).is_some()
+    }
+
     pub fn score(&self, word: &str, lang: Lang) -> f32 {
         let (w, ok) = clean(word, lang);
         self.score_clean(&w, ok, lang)
