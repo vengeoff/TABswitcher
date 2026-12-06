@@ -8,12 +8,16 @@
 //! - `held`: uniform sample of ranks 200k..300k of the full alphabet-filtered list, i.e. words the
 //!   dictionary does not contain. Dropped when the word is a dictionary word anyway, or when its
 //!   wrong-layout reading is a dictionary word of the other language (both readings valid: ambiguous).
-//! - Wrong-layout row label: `keep` when the converted text is itself a dictionary word of the
-//!   layout it was typed in (we never switch away from a valid word), else `switch`.
+//! - Wrong-layout row label: `switch`, except `keep` when the converted text is itself a dictionary
+//!   word of the layout it was typed in and the intended word is less than `FREQ_RATIO` times more
+//!   frequent (corpus counts). Ground-truth assumption: a reading 1000x rarer (`dct` 12 vs `все`
+//!   722 378) is subtitle junk, not what the user meant. Length-2 rows use the same rule; they are
+//!   not measured (the detector adds a lower ratio against the top 100 words, see detect.rs).
 //! - `default`: every word of `assets/defaults/exceptions-{en,ru}.txt` in its own layout, `keep`.
-//! - `hand`: the `HAND` rows below, labelled by intent; `switch` rows must not be dictionary words.
+//! - `hand`: the `HAND` rows below, labelled by intent; `switch` rows must obey the label rule above.
 use crate::{LANGS, ranked};
 use std::{fmt::Write, fs, path::Path};
+use tabswitcher_core::detect::FREQ_RATIO;
 use tabswitcher_core::layout::{KeyMap, Lang};
 
 const SEED: u64 = 0x7AB5_1C4E;
@@ -110,6 +114,35 @@ const HAND: &[(&str, &str, &str)] = &[
     ("ru", "рщц", "switch"),
     ("ru", "ершы", "switch"),
     ("ru", "щл", "switch"),
+    ("en", "dct", "switch"),
+    ("en", "ult", "switch"),
+    ("en", "dfc", "switch"),
+    ("en", "ktn", "switch"),
+    ("en", "ldf", "switch"),
+    ("en", "lyz", "switch"),
+    ("en", "rtv", "switch"),
+    ("en", "ntv", "switch"),
+    ("en", "ago", "keep"),
+    ("en", "dog", "keep"),
+    ("en", "bus", "keep"),
+    ("en", "lol", "keep"),
+    ("en", "her", "keep"),
+    ("en", "here", "keep"),
+    ("en", "key", "keep"),
+    ("en", "fit", "keep"),
+    ("en", "bit", "keep"),
+    ("en", "herb", "keep"),
+    ("ru", "руку", "keep"),
+    ("ru", "рук", "keep"),
+    ("ru", "руки", "keep"),
+    ("ru", "ешь", "keep"),
+    ("ru", "шее", "keep"),
+    ("ru", "тут", "keep"),
+    ("ru", "ещё", "keep"),
+    ("ru", "все", "keep"),
+    ("ru", "где", "keep"),
+    ("ru", "рун", "switch"),
+    ("ru", "ину", "switch"),
 ];
 
 /// splitmix64: dependency-free and stable across Rust versions.
@@ -145,9 +178,15 @@ pub fn run(corpus: &str, assets: &str, out: &str) {
         fst::Map::new(fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap()
     };
     let (en_dict, ru_dict) = (dict(Lang::En), dict(Lang::Ru));
-    let in_dict = |l: Lang, w: &str| match l {
-        Lang::En => en_dict.contains_key(w),
-        Lang::Ru => ru_dict.contains_key(w),
+    let count = |l: Lang, w: &str| match l {
+        Lang::En => en_dict.get(w),
+        Lang::Ru => ru_dict.get(w),
+    };
+    let in_dict = |l: Lang, w: &str| count(l, w).is_some();
+    // Wrong-layout `typed` of a word seen `intended` times.
+    let label = |l: Lang, typed: &str, intended: u64| match count(l, typed) {
+        Some(c) if intended < c.saturating_mul(FREQ_RATIO) => "keep",
+        _ => "switch",
     };
     let mut tsv = String::new();
     let mut row = |l: Lang, typed: &str, label: &str, src: &str| {
@@ -162,21 +201,16 @@ pub fn run(corpus: &str, assets: &str, out: &str) {
         for (src, ranks, n) in [("dict", DICT_RANKS, DICT_N), ("held", HELD_RANKS, HELD_N)] {
             let picked = shuffled(ranks, &mut state)
                 .into_iter()
-                .map(|i| words[i].0.as_str())
-                .filter(|w| {
+                .map(|i| (words[i].0.as_str(), words[i].1))
+                .filter(|&(w, _)| {
                     src == "dict"
                         || !(in_dict(l, w) || in_dict(l.other(), &km.convert(w, l, l.other())))
                 })
                 .take(n);
-            for w in picked {
+            for (w, n) in picked {
                 let wrong = km.convert(w, l, l.other());
-                let label = if in_dict(l.other(), &wrong) {
-                    "keep"
-                } else {
-                    "switch"
-                };
                 row(l, w, "keep", src);
-                row(l.other(), &wrong, label, src);
+                row(l.other(), &wrong, label(l.other(), &wrong, n), src);
             }
         }
         let p = Path::new(assets).join(format!("defaults/exceptions-{}.txt", lang.code));
@@ -188,13 +222,15 @@ pub fn run(corpus: &str, assets: &str, out: &str) {
             row(l, w, "keep", "default");
         }
     }
-    for &(code, typed, label) in HAND {
+    for &(code, typed, want) in HAND {
         let l = lang_of(code);
+        let lower = typed.to_lowercase();
+        let intended = count(l.other(), &km.convert(&lower, l, l.other())).unwrap_or(0);
         assert!(
-            label == "keep" || !in_dict(l, &typed.to_lowercase()),
-            "{typed}: a dictionary word cannot be a switch row"
+            want == "keep" || label(l, &lower, intended) == "switch",
+            "{typed}: switch row breaks the label rule"
         );
-        row(l, typed, label, "hand");
+        row(l, typed, want, "hand");
     }
     fs::write(out, &tsv).unwrap();
     println!("{} rows -> {out}", tsv.lines().count());

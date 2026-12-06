@@ -22,6 +22,12 @@ const MIN_OTHER: f32 = -1.9;
 const ABBR_MAX: usize = 4;
 /// Length-2 words switch only to one of the top N dictionary words.
 const TOP_SHORT: usize = 5_000;
+/// A typed dictionary word yields to an other reading at least this many times more frequent
+/// (subtitle junk: `dct` 12 vs `все` 722 378). Not lower: `руку` must survive `here` (150x).
+pub const FREQ_RATIO: u64 = 1_000;
+/// Length 2 only: against one of the top TOP_TINY words this ratio suffices (`lf` vs `да` is 63x).
+const TOP_TINY: usize = 100;
+const FREQ_RATIO_TINY: u64 = 30;
 /// Early switch: minimum prefix length. 4, not 3: a 4-letter acronym (`tldr`) is complete and hits the exception list before it can be switched.
 const PREFIX_MIN: usize = 4;
 /// Early switch: the other reading must start one of the top N dictionary words.
@@ -34,7 +40,8 @@ pub struct LangModel {
     tri: fst::Map<&'static [u8]>,
     /// Cost of an unseen trigram.
     floor: u64,
-    /// Counts at ranks TOP_SHORT and TOP_PREFIX.
+    /// Counts at ranks TOP_TINY, TOP_SHORT and TOP_PREFIX.
+    top_tiny: u64,
     top_short: u64,
     top_prefix: u64,
 }
@@ -46,11 +53,12 @@ impl LangModel {
         let floor = tri.get("\u{1}").expect("trigram floor");
         let mut counts = dict.stream().into_values();
         let mut nth = |n: usize| *counts.select_nth_unstable_by(n - 1, |a, b| b.cmp(a)).1;
-        let (top_short, top_prefix) = (nth(TOP_SHORT), nth(TOP_PREFIX));
+        let (top_tiny, top_short, top_prefix) = (nth(TOP_TINY), nth(TOP_SHORT), nth(TOP_PREFIX));
         LangModel {
             dict,
             tri,
             floor,
+            top_tiny,
             top_short,
             top_prefix,
         }
@@ -220,19 +228,25 @@ impl Detector {
         }
         let (tm, om) = (self.model(typed_lang), self.model(other_lang));
         let t_count = if t_ok { tm.count(&t) } else { None };
-        // A dictionary word that explains every typed letter is never switched away from.
-        if t_count.is_some() && tn >= on {
-            return Keep;
-        }
+        let o_count = if o_ok { om.count(&o) } else { None };
+        let rarer = |r: u64| {
+            t_count
+                .zip(o_count)
+                .is_some_and(|(t, o)| o >= t.saturating_mul(r))
+        };
         if tn.max(on) == 2 {
-            let top = o_ok && om.count(&o).is_some_and(|c| c >= om.top_short);
-            return if top && t_count.is_none() {
-                Switch
-            } else {
-                Keep
-            };
+            let o_top = |n| o_count.is_some_and(|c| c >= n);
+            let switch = o_top(om.top_short)
+                && (t_count.is_none()
+                    || rarer(FREQ_RATIO)
+                    || (o_top(om.top_tiny) && rarer(FREQ_RATIO_TINY)));
+            return if switch { Switch } else { Keep };
         }
-        if !t_ok && tn <= ABBR_MAX && !(o_ok && om.count(&o).is_some()) {
+        // A dictionary word that explains every typed letter is kept unless the other is far more frequent.
+        if t_count.is_some() && tn >= on {
+            return if rarer(FREQ_RATIO) { Switch } else { Keep };
+        }
+        if !t_ok && tn <= ABBR_MAX && o_count.is_none() {
             return Keep;
         }
         let st = self.score_clean(&t, t_ok, typed_lang) - STRAY * on.saturating_sub(tn) as f32;
@@ -398,19 +412,49 @@ mod tests {
     }
 
     #[test]
-    fn length_two_needs_top_word_and_unknown_typed() {
+    fn length_two_needs_top_word() {
         assert_eq!(d("ok", En, "щл"), Keep);
         assert_eq!(d("щл", Ru, "ok"), Switch);
-        // "ns" and "lf" are English dictionary words.
-        assert_eq!(d("ns", En, "ты"), Keep);
-        assert_eq!(d("lf", En, "да"), Keep);
+        // "ns" (292) and "lf" (18 264) are English dictionary words, but far rarer than "ты", "да".
+        assert_eq!(d("ns", En, "ты"), Switch);
+        assert_eq!(d("lf", En, "да"), Switch);
+        assert_eq!(d("ye", En, "ну"), Switch);
+        // "вк" is 800 times rarer than "dr", but "dr" is not among the very top words.
+        assert_eq!(d("вк", Ru, "dr"), Keep);
+        assert_eq!(d("no", En, "тщ"), Keep);
     }
 
     #[test]
-    fn never_switches_away_from_dictionary_word() {
+    fn keeps_dictionary_word_unless_other_is_far_more_frequent() {
         // "руки" is ten times more frequent, but "herb" is a word.
         assert_eq!(d("herb", En, "руки"), Keep);
         assert_eq!(d("here", En, "руку"), Keep);
+        // "here" is 150 times more frequent than "руку": still not enough.
+        assert_eq!(d("руку", Ru, "here"), Keep);
+        assert_eq!(d("рук", Ru, "her"), Keep);
+        assert_eq!(d("лун", Ru, "key"), Keep);
+        // Subtitle junk entries lose to a word FREQ_RATIO times more frequent.
+        for (typed, other) in [
+            ("dct", "все"),
+            ("ult", "где"),
+            ("dfc", "вас"),
+            ("ktn", "лет"),
+            ("ldf", "два"),
+        ] {
+            assert_eq!(d(typed, En, other), Switch, "{typed}");
+        }
+        assert_eq!(d("рун", Ru, "hey"), Switch);
+        assert_eq!(d("ину", Ru, "bye"), Switch);
+    }
+
+    #[test]
+    fn exceptions_beat_frequency() {
+        let ev = Ev {
+            exc: vec!["dct", "lf"],
+            ..Ev::default()
+        };
+        assert_eq!(D.decide("dct", En, "все", &ev, ""), Keep);
+        assert_eq!(D.decide("lf", En, "да", &ev, ""), Keep);
     }
 
     #[test]
