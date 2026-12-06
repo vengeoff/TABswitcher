@@ -22,7 +22,6 @@ pub enum Action {
         insert: String,
         switch_to: Option<Lang>,
         repost: bool,
-        caps_off: bool,
     },
 }
 
@@ -34,8 +33,8 @@ pub trait LearnSink {
     fn autoreplace(&self, word: &str) -> Option<String>;
 }
 
-pub trait UserState: Evidence + LearnSink {}
-impl<T: Evidence + LearnSink> UserState for T {}
+pub trait UserState: Evidence + LearnSink + Send {}
+impl<T: Evidence + LearnSink + Send> UserState for T {}
 
 const BACKSPACE: u16 = 51;
 /// Escape, arrows, Home, End, PageUp, PageDown, ForwardDelete.
@@ -86,31 +85,16 @@ fn lower(w: &str, lang: Lang) -> String {
     clean(w, lang).0
 }
 
-/// `ПРивет` -> `Привет`.
+/// `ПРивет` -> `Привет`; at least 2 lowercase letters after, so `IDs`, `PCs` stay.
 fn two_capitals(w: &str) -> Option<String> {
     let mut it = w.chars();
     let (a, b) = (it.next()?, it.next()?);
     let rest = it.as_str();
     (a.is_uppercase()
         && b.is_uppercase()
-        && rest.chars().any(char::is_lowercase)
+        && rest.chars().filter(|c| c.is_lowercase()).count() >= 2
         && !rest.chars().any(char::is_uppercase))
     .then(|| format!("{a}{}{rest}", b.to_lowercase()))
-}
-
-/// `пРИВЕТ` (Caps Lock on, Shift on the first letter) -> `Привет`.
-fn caps_inverted(w: &str) -> Option<String> {
-    let mut it = w.chars();
-    let a = it.next()?;
-    let rest = it.as_str();
-    (a.is_lowercase()
-        && rest.chars().filter(|c| c.is_uppercase()).count() >= 2
-        && !rest.chars().any(char::is_lowercase))
-    .then(|| {
-        a.to_uppercase()
-            .chain(rest.to_lowercase().chars())
-            .collect()
-    })
 }
 
 pub struct Engine {
@@ -128,6 +112,12 @@ pub struct Engine {
     /// Last completed word (lower, lang, app); accepted at the next word boundary or reset.
     pending: Option<(String, Lang, String)>,
 }
+
+/// The event tap runs on its own thread.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Engine>()
+};
 
 impl Engine {
     pub fn new(
@@ -153,7 +143,7 @@ impl Engine {
     }
 
     pub fn on_key(&mut self, k: KeyInput, layout: Lang, app: &str) -> Action {
-        if !self.settings.enabled {
+        if !self.settings.enabled || self.excluded(app) {
             return Action::None;
         }
         self.undo = None;
@@ -188,9 +178,9 @@ impl Engine {
             || here.is_numeric()
             || (!self.cur.typed.is_empty() && matches!(here, '\'' | '-'))
         {
-            self.push(here, there, layout, app)
+            self.push(here, there, layout)
         } else {
-            self.boundary(k, here, there, app)
+            self.boundary(here, there, app)
         }
     }
 
@@ -238,15 +228,14 @@ impl Engine {
             insert,
             switch_to: Some(w.lang),
             repost: false,
-            caps_off: false,
         }
     }
 
-    /// Char a key types in `lang`; letters follow Shift xor Caps Lock.
+    /// Char a key types in `lang`; on macOS letters are uppercase with Shift or Caps Lock.
     fn key_char(&self, lang: Lang, k: KeyInput) -> Option<char> {
         let c = self.keymap.char_for(lang, k.keycode, k.shift)?;
         if c.is_alphabetic() {
-            self.keymap.char_for(lang, k.keycode, k.shift != k.caps)
+            self.keymap.char_for(lang, k.keycode, k.shift || k.caps)
         } else {
             Some(c)
         }
@@ -262,7 +251,7 @@ impl Engine {
         }
     }
 
-    fn push(&mut self, here: char, there: char, layout: Lang, app: &str) -> Action {
+    fn push(&mut self, here: char, there: char, layout: Lang) -> Action {
         if self.cur.typed.is_empty() {
             self.cur = Word::new(layout);
         }
@@ -273,7 +262,6 @@ impl Engine {
             && s.early_switch
             && !self.cur.switched
             && self.cur.len() > 3
-            && !self.excluded(app)
             && self.detector.decide_prefix(
                 &self.cur.typed,
                 self.cur.lang,
@@ -294,11 +282,10 @@ impl Engine {
             insert,
             switch_to: Some(self.cur.lang),
             repost: true,
-            caps_off: false,
         }
     }
 
-    fn boundary(&mut self, k: KeyInput, here: char, there: char, app: &str) -> Action {
+    fn boundary(&mut self, here: char, there: char, app: &str) -> Action {
         if self.cur.typed.is_empty() {
             if let Some((_, tail)) = &mut self.prev {
                 tail.push(here);
@@ -308,21 +295,19 @@ impl Engine {
         self.flush_pending();
         let mut w = std::mem::replace(&mut self.cur, Word::new(Lang::En));
         let delete = w.len();
-        let replace = |insert, switch_to, caps_off| Action::Replace {
+        let replace = |insert, switch_to| Action::Replace {
             delete,
             insert,
             switch_to,
             repost: true,
-            caps_off,
         };
         let ar = self.user.autoreplace(&w.typed);
         if let Some(r) = ar.or_else(|| self.user.autoreplace(&w.other)) {
             self.prev = None;
-            return replace(r, None, false);
+            return replace(r, None);
         }
         if self.settings.auto_switch
             && !w.switched
-            && !self.excluded(app)
             && self
                 .detector
                 .decide(&w.typed, w.lang, &w.other, &*self.user, app)
@@ -332,21 +317,14 @@ impl Engine {
             w.flip();
             let (insert, lang) = (w.typed.clone(), w.lang);
             self.finish(w, there, app);
-            return replace(insert, Some(lang), false);
+            return replace(insert, Some(lang));
         }
-        let s = &self.settings;
-        let fix = if let Some(f) = two_capitals(&w.typed).filter(|_| s.fix_two_capitals) {
-            Some((f, false))
-        } else {
-            caps_inverted(&w.typed)
-                .filter(|_| s.fix_caps_lock && k.caps)
-                .map(|f| (f, true))
-        };
+        let fix = two_capitals(&w.typed).filter(|_| self.settings.fix_two_capitals);
         let action = match fix {
-            Some((f, caps_off)) => {
+            Some(f) => {
                 w.other = self.keymap.convert(&f, w.lang, w.lang.other());
                 w.typed.clone_from(&f);
-                replace(f, None, caps_off)
+                replace(f, None)
             }
             None => Action::None,
         };
@@ -494,7 +472,6 @@ mod tests {
             insert: insert.into(),
             switch_to,
             repost,
-            caps_off: false,
         }
     }
 
@@ -626,6 +603,28 @@ mod tests {
     }
 
     #[test]
+    fn auto_switched_word_accepted_in_final_form_unless_undone() {
+        let mut s = Sim::plain();
+        s.typ("ghbdtn ", En);
+        assert!(s.calls().is_empty());
+        s.typ("vbh ", En);
+        assert_eq!(s.calls(), [format!("accepted:привет:Ru:{APP}")]);
+        // Undone right after the switch: never accepted.
+        let mut s = Sim::plain();
+        s.typ("ghbdtn ", En);
+        s.convert();
+        s.typ("hello ", En);
+        s.e.on_reset();
+        assert_eq!(
+            s.calls(),
+            [
+                "undo:ghbdtn:En".to_string(),
+                format!("accepted:hello:En:{APP}")
+            ]
+        );
+    }
+
+    #[test]
     fn autoreplace_typed_then_converted() {
         let stub = Stub {
             ar: vec![("mfg", "manufacturing"), ("спс", "спасибо")],
@@ -654,15 +653,18 @@ mod tests {
             s.typ("ПРивет ", Ru),
             with_last(none(7), rep(6, "Привет", None, true))
         );
+        // Plural acronyms keep their case.
+        let mut s = Sim::plain();
+        assert_eq!(s.typ("IDs PCs ", En), none(8));
         let mut s = Sim::new(|s| s.fix_two_capitals = false, Stub::default());
         assert_eq!(s.typ("HEllo ", En), none(6));
     }
 
     #[test]
-    fn caps_lock_inversion_fixed_and_caps_turned_off() {
+    fn caps_lock_with_shift_types_uppercase() {
         let mut s = Sim::plain();
         s.layout = Ru;
-        // Caps Lock on, Shift held for the first letter: `пРИВЕТ`.
+        // macOS: Caps Lock + Shift still gives uppercase, so this is `ПРИВЕТ`, left alone.
         let mut keys: Vec<KeyInput> = "ghbdtn "
             .chars()
             .map(|c| KeyInput {
@@ -672,19 +674,8 @@ mod tests {
             .collect();
         keys[0].shift = true;
         let acts: Vec<Action> = keys.into_iter().map(|k| s.press(k)).collect();
-        assert_eq!(
-            acts,
-            with_last(
-                none(7),
-                Action::Replace {
-                    delete: 6,
-                    insert: "Привет".into(),
-                    switch_to: None,
-                    repost: true,
-                    caps_off: true
-                }
-            )
-        );
+        assert_eq!(acts, none(7));
+        assert_eq!(s.convert(), rep(7, "GHBDTN ", Some(En), false));
     }
 
     #[test]
@@ -734,9 +725,14 @@ mod tests {
     }
 
     #[test]
-    fn excluded_app_never_switches() {
-        let mut s = Sim::new(|s| s.excluded_apps = vec![APP.into()], Stub::default());
-        assert_eq!(s.typ("ghbdtn ", En), none(7));
+    fn excluded_app_disables_the_engine() {
+        let stub = Stub {
+            ar: vec![("mfg", "manufacturing")],
+            ..Stub::default()
+        };
+        let mut s = Sim::new(|s| s.excluded_apps = vec![APP.into()], stub);
+        assert_eq!(s.typ("ghbdtn mfg HEllo ghbd ", En), none(22));
+        assert!(s.calls().is_empty());
     }
 
     #[test]

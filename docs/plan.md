@@ -31,7 +31,7 @@ pub enum Action {
     None,
     /// Delete `delete` chars before the caret, type `insert`, switch layout if `switch_to`,
     /// then (if `repost`) re-post the triggering key event so it is produced in the new layout.
-    Replace { delete: usize, insert: String, switch_to: Option<Lang>, repost: bool, caps_off: bool },
+    Replace { delete: usize, insert: String, switch_to: Option<Lang>, repost: bool },
 }
 ```
 
@@ -132,7 +132,6 @@ pub struct Settings {
     pub auto_switch: bool,      // true
     pub early_switch: bool,     // true
     pub fix_two_capitals: bool, // true
-    pub fix_caps_lock: bool,    // true
     pub learning: bool,         // true
     pub sound: bool,            // false
     pub excluded_apps: Vec<String>,   // bundle ids; default empty
@@ -161,11 +160,11 @@ pub fn toggle_case(text: &str) -> String;        // all lower → Title → UPPE
 
 Behavior:
 - Buffer holds `KeyInput`s of the current word. Word keys = keys that produce a letter in either layout (so EN `,` `.` `;` `'` `[` `]` `` ` `` count, because they are RU letters) or `'`/`-`. Boundary keys: Space (49), Return (36), Tab (48), Enter (76), and keys producing non-letter punctuation in both layouts. Backspace (51) pops one key. Any key with cmd/ctrl, arrows, Home/End/PageUp/Down, Escape → `on_reset`.
-- On boundary: autoreplace first (exact match of typed text, else of converted text) → `Replace { delete: word_len, insert: replacement, switch_to: None, repost: true }`. Else if `auto_switch` and app not excluded and `Detector::decide == Switch` → `Replace { delete: word_len, insert: converted, switch_to: Some(other), repost: true }`. Else case fixes (if enabled): `ПРивет`→`Привет` (len ≥ 3, exactly first two uppercase, rest lowercase); Caps-Lock inversion (`caps` set, first char lower, rest upper, len ≥ 3) → fixed text + `caps_off: true`. Else `accepted()` to learn sink for the previous word (accepted means: not undone before the next boundary) and `Action::None`.
+- On boundary: autoreplace first (exact match of typed text, else of converted text) → `Replace { delete: word_len, insert: replacement, switch_to: None, repost: true }`. Else if `auto_switch` and app not excluded and `Detector::decide == Switch` → `Replace { delete: word_len, insert: converted, switch_to: Some(other), repost: true }`. Else case fixes (if enabled): `ПРивет`→`Привет` (len ≥ 3, exactly first two uppercase, rest lowercase). Else `accepted()` to learn sink for the previous word (accepted means: not undone before the next boundary) and `Action::None`.
 - Early switch: on a word key when `early_switch` and buffer len ≥ 3 and `decide_prefix` → `Replace { delete: buffer_len, insert: converted_prefix, switch_to: Some(other), repost: true }`; the word continues in the new layout.
 - `on_convert_last`: if the last Action was an auto switch and nothing was typed since except the boundary → undo: delete inserted text + boundary char, insert original typed + boundary, switch back, `learn.undo(typed)`. Otherwise convert the last word (current buffer, or the previous word if buffer empty) to the other layout, switch layout, `learn.manual(converted)`.
 - Disabled (`enabled == false`) → always `Action::None`, buffer untouched.
-- Tests (with `KeyMap::us_russian()`, `Detector::embedded()`, an in-test `UserState` stub): `ghbdtn`+Space → Replace to `привет`; `hello`+Space in EN → None; backspaces handled; reset on click; undo flow; manual convert flow; autoreplace; two-capitals; caps-lock; early switch on `ghbd`; excluded app; disabled. `text.rs` unit tests incl. transliteration examples `Щука`↔`Shchuka`.
+- Tests (with `KeyMap::us_russian()`, `Detector::embedded()`, an in-test `UserState` stub): `ghbdtn`+Space → Replace to `привет`; `hello`+Space in EN → None; backspaces handled; reset on click; undo flow; manual convert flow; autoreplace; two-capitals; early switch on `ghbd`; excluded app; disabled. `text.rs` unit tests incl. transliteration examples `Щука`↔`Shchuka`.
 - Commit `feat(core): keystroke engine, settings and text transforms`.
 
 ### Task 6: core::io + core::store — file formats and persistence
@@ -232,7 +231,7 @@ Rules:
 
 ### Task 8: crates/mac — macOS input layer
 
-Files: `crates/mac/src/{lib.rs,tap.rs,inject.rs,input_source.rs,hotkey.rs,selection.rs,permissions.rs,service.rs}`, `crates/mac/examples/tap.rs`. Deps: `core-foundation`, `core-graphics` (event tap + event creation), `objc2`, `objc2-foundation`, `objc2-app-kit` (NSWorkspace frontmost app, NSPasteboard), raw `extern "C"` for Carbon/HIToolbox (`TISCopyCurrentKeyboardInputSource`, `TISCreateInputSourceList`, `TISSelectInputSource`, `TISGetInputSourceProperty`, `kTISPropertyUnicodeKeyLayoutData`, `kTISPropertyInputSourceLanguages`, `UCKeyTranslate`, `LMGetKbdType`, `IsSecureEventInputEnabled`), ApplicationServices (`AXIsProcessTrustedWithOptions`, `AXUIElementCreateSystemWide`, `kAXFocusedUIElementAttribute`, `kAXSelectedTextAttribute`), `IOHIDRequestAccess`/`IOHIDCheckAccess` (Input Monitoring), IOKit `IOHIDSetModifierLockState` for caps off.
+Files: `crates/mac/src/{lib.rs,tap.rs,inject.rs,input_source.rs,hotkey.rs,selection.rs,permissions.rs,service.rs}`, `crates/mac/examples/tap.rs`. Deps: `core-foundation`, `core-graphics` (event tap + event creation), `objc2`, `objc2-foundation`, `objc2-app-kit` (NSWorkspace frontmost app, NSPasteboard), raw `extern "C"` for Carbon/HIToolbox (`TISCopyCurrentKeyboardInputSource`, `TISCreateInputSourceList`, `TISSelectInputSource`, `TISGetInputSourceProperty`, `kTISPropertyUnicodeKeyLayoutData`, `kTISPropertyInputSourceLanguages`, `UCKeyTranslate`, `LMGetKbdType`, `IsSecureEventInputEnabled`), ApplicationServices (`AXIsProcessTrustedWithOptions`, `AXUIElementCreateSystemWide`, `kAXFocusedUIElementAttribute`, `kAXSelectedTextAttribute`), `IOHIDRequestAccess`/`IOHIDCheckAccess` (Input Monitoring).
 
 - `input_source`: find installed EN (ABC/US/any `en` language) and RU sources; current source → `Lang`; select by `Lang`; build `KeyMap` via `UCKeyTranslate` for keycodes 0..=50 with and without shift (dead-key state ignored).
 - `tap`: active `CGEventTap` at `kCGSessionEventTap`, head insert, mask keyDown + flagsChanged + mouse down events, on a dedicated thread with its own CFRunLoop. Callback: ignore events whose `EVENT_SOURCE_USER_DATA` == `0x54414253` ("TABS"); if `IsSecureEventInputEnabled()` → pass through and `on_reset`; detect hotkeys (`hotkey.rs` parses `"double:shift"` = two shift press/release within 300 ms with no other key, and `"<mods>+<keycode>"` where mods ∈ cmd, ctrl, opt, shift) and swallow them; otherwise call `Engine::on_key` under a `Mutex` held only for the call; for `Action::Replace` swallow the event, then perform the action on a separate worker thread via a channel (so the callback returns immediately), reposting the original key (copied event, tagged) if `repost`. Re-enable tap on timeout/user-input disable. Mouse down → `on_reset`. Frontmost bundle id cached and refreshed on `NSWorkspaceDidActivateApplicationNotification` (or polled cheaply per word boundary) — never per keystroke via ObjC allocation.

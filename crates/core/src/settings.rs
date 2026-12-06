@@ -6,7 +6,6 @@ pub struct Settings {
     pub auto_switch: bool,
     pub early_switch: bool,
     pub fix_two_capitals: bool,
-    pub fix_caps_lock: bool,
     pub learning: bool,
     pub sound: bool,
     /// Bundle ids.
@@ -28,7 +27,6 @@ impl Default for Settings {
             auto_switch: true,
             early_switch: true,
             fix_two_capitals: true,
-            fix_caps_lock: true,
             learning: true,
             sound: false,
             excluded_apps: Vec::new(),
