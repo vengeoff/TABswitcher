@@ -59,7 +59,7 @@ fn accepted_dictionary_word_is_not_learned() {
         u.accepted("привет", Ru, "app");
     }
     assert!(out(&u).learned.is_empty());
-    assert_eq!(u.pending.len(), 0);
+    assert!(u.pending.iter().all(|m| m.is_empty()));
 }
 
 #[test]
@@ -139,7 +139,12 @@ fn counts_saturate() {
 fn learned_cap_evicts_lowest_count_then_largest_key() {
     let mut d = empty();
     d.learned = (0..LEARNED_CAP - 2)
-        .map(|i| (format!("w{i}"), En, 5))
+        .map(|i| {
+            let w: String = (0..4)
+                .map(|k| (b'a' + (i / 26usize.pow(k) % 26) as u8) as char)
+                .collect();
+            (w, En, 5)
+        })
         .chain([("aaa".into(), En, 1), ("zzz".into(), En, 1)])
         .collect();
     let mut u = UserData::from_data(&d);
@@ -166,6 +171,10 @@ fn exceptions_crud_and_prefix() {
     assert!(!u.is_exception_prefix("sshh"));
     assert!(!u.is_exception_prefix("kz"));
     assert!(!u.is_exception_prefix("a"));
+    u.add_exception("Кубернетес").unwrap();
+    assert!(u.is_exception_prefix("кубер"));
+    assert!(u.is_exception("кубернетес"));
+    assert!(!u.is_exception_prefix("кубx"));
     u.remove_exception("SSH");
     assert!(!u.is_exception("ssh"));
     assert!(!u.is_exception_prefix("ss"));
@@ -258,6 +267,29 @@ fn from_data_write_into_round_trip() {
     assert_eq!(back.app_prior, d.app_prior);
     assert!(!back.settings.sound, "settings untouched");
     assert_eq!(back.warnings, ["other"], "warnings untouched");
+}
+
+#[test]
+fn from_data_reapplies_rules() {
+    let mut d = empty();
+    d.exceptions = vec!["Ssh".into(), "bad word".into()];
+    d.learned = vec![
+        ("GHBDTN".into(), En, 4),
+        ("pass1".into(), En, 4),
+        ("a".into(), En, 4),
+        ("привет".into(), En, 4),
+    ];
+    let u = UserData::from_data(&d);
+    assert_eq!(u.exceptions(), ["ssh"]);
+    assert_eq!(u.learned_rows(), [("ghbdtn".into(), En, 4)]);
+}
+
+#[test]
+fn accepted_skips_pending_for_learned_word() {
+    let mut u = user();
+    u.undo("qwxz", En);
+    u.accepted("qwxz", En, "a");
+    assert!(u.pending[0].is_empty());
 }
 
 #[test]

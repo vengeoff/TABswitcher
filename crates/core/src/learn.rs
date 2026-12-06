@@ -17,8 +17,9 @@ const MAX_CHARS: usize = 24;
 pub struct UserData {
     exceptions: BTreeSet<String>,
     autoreplace: HashMap<String, String>,
-    learned: HashMap<(String, Lang), u32>,
-    pending: HashMap<(String, Lang), u32>,
+    /// Per language, indexed by `ix`: lookups by `&str` without allocating.
+    learned: [HashMap<String, u32>; 2],
+    pending: [HashMap<String, u32>; 2],
     /// (en count, ru count)
     app_prior: HashMap<String, (u32, u32)>,
     learning: bool,
@@ -35,22 +36,22 @@ fn storable(w: &str, lang: Lang) -> bool {
         })
 }
 
-/// Sort key: `Lang` has no `Ord`.
-fn lang_key(l: Lang) -> bool {
-    l == Lang::Ru
+fn ix(l: Lang) -> usize {
+    l as usize
 }
 
 impl UserData {
+    /// Loaded rows go through the same rules as live ones; non-conforming rows are skipped.
     pub fn from_data(d: &Data) -> UserData {
-        UserData {
-            exceptions: d.exceptions.iter().cloned().collect(),
-            autoreplace: d.autoreplace.iter().cloned().collect(),
-            learned: d
-                .learned
+        let mut u = UserData {
+            exceptions: d
+                .exceptions
                 .iter()
-                .map(|(w, l, c)| ((w.clone(), *l), *c))
+                .filter_map(|w| io::normalize_word(w).ok())
                 .collect(),
-            pending: HashMap::new(),
+            autoreplace: d.autoreplace.iter().cloned().collect(),
+            learned: Default::default(),
+            pending: Default::default(),
             app_prior: d
                 .app_prior
                 .iter()
@@ -59,7 +60,19 @@ impl UserData {
             learning: d.settings.learning,
             dirty: false,
             dict: Detector::embedded(),
+        };
+        for (w, l, c) in &d.learned {
+            let w = w.to_lowercase();
+            if storable(&w, *l) && u.learned_len() < LEARNED_CAP {
+                let slot = u.learned[ix(*l)].entry(w).or_insert(0);
+                *slot = slot.saturating_add(*c);
+            }
         }
+        u
+    }
+
+    fn learned_len(&self) -> usize {
+        self.learned.iter().map(HashMap::len).sum()
     }
 
     /// Replaces the user rows in `d`; `settings` and `warnings` stay as they are.
@@ -83,7 +96,7 @@ impl UserData {
     pub fn set_learning(&mut self, on: bool) {
         self.learning = on;
         if !on {
-            self.pending.clear();
+            self.pending.iter_mut().for_each(HashMap::clear);
         }
     }
 
@@ -113,15 +126,15 @@ impl UserData {
 
     /// Also drops pending progress for the word.
     pub fn forget_learned(&mut self, word: &str, lang: Lang) {
-        let key = (word.trim().to_lowercase(), lang);
-        self.pending.remove(&key);
-        self.dirty |= self.learned.remove(&key).is_some();
+        let w = word.trim().to_lowercase();
+        self.pending[ix(lang)].remove(&w);
+        self.dirty |= self.learned[ix(lang)].remove(&w).is_some();
     }
 
     pub fn clear_learned(&mut self) {
-        self.pending.clear();
-        self.dirty |= !self.learned.is_empty();
-        self.learned.clear();
+        self.pending.iter_mut().for_each(HashMap::clear);
+        self.dirty |= self.learned_len() > 0;
+        self.learned.iter_mut().for_each(HashMap::clear);
     }
 
     /// Sorted.
@@ -142,12 +155,15 @@ impl UserData {
 
     /// Sorted by (word, lang).
     pub fn learned_rows(&self) -> Vec<(String, Lang, u32)> {
-        let mut v: Vec<_> = self
-            .learned
-            .iter()
-            .map(|((w, l), c)| (w.clone(), *l, *c))
+        let mut v: Vec<_> = [Lang::En, Lang::Ru]
+            .into_iter()
+            .flat_map(|l| {
+                self.learned[ix(l)]
+                    .iter()
+                    .map(move |(w, c)| (w.clone(), l, *c))
+            })
             .collect();
-        v.sort_by(|a, b| (&a.0, lang_key(a.1)).cmp(&(&b.0, lang_key(b.1))));
+        v.sort_by(|a, b| (&a.0, ix(a.1)).cmp(&(&b.0, ix(b.1))));
         v
     }
 
@@ -155,23 +171,27 @@ impl UserData {
         if !self.learning || !storable(word, lang) {
             return;
         }
-        let key = (word.to_string(), lang);
-        if !self.learned.contains_key(&key) && self.learned.len() >= LEARNED_CAP {
+        if !self.learned[ix(lang)].contains_key(word) && self.learned_len() >= LEARNED_CAP {
             // Rare, so a linear scan is fine: lowest count, ties -> lexicographically largest key.
-            let evict = self
-                .learned
-                .iter()
+            let evict = [Lang::En, Lang::Ru]
+                .into_iter()
+                .flat_map(|l| self.learned[ix(l)].iter().map(move |(w, c)| (w, l, *c)))
                 .min_by(|a, b| {
-                    a.1.cmp(b.1)
-                        .then_with(|| (&b.0.0, lang_key(b.0.1)).cmp(&(&a.0.0, lang_key(a.0.1))))
+                    a.2.cmp(&b.2)
+                        .then_with(|| (b.0, ix(b.1)).cmp(&(a.0, ix(a.1))))
                 })
-                .map(|(k, _)| k.clone());
-            if let Some(k) = evict {
-                self.learned.remove(&k);
+                .map(|(w, l, _)| (w.clone(), l));
+            if let Some((w, l)) = evict {
+                self.learned[ix(l)].remove(&w);
             }
         }
-        let c = self.learned.entry(key).or_insert(0);
-        *c = c.saturating_add(n);
+        let m = &mut self.learned[ix(lang)];
+        match m.get_mut(word) {
+            Some(c) => *c = c.saturating_add(n),
+            None => {
+                m.insert(word.to_string(), n);
+            }
+        }
         self.dirty = true;
     }
 }
@@ -182,10 +202,7 @@ impl Evidence for UserData {
     }
 
     fn learned(&self, w: &str, lang: Lang) -> u32 {
-        self.learned
-            .get(&(w.to_string(), lang))
-            .copied()
-            .unwrap_or(0)
+        self.learned[ix(lang)].get(w).copied().unwrap_or(0)
     }
 
     fn app_prior(&self, app: &str, lang: Lang) -> f32 {
@@ -218,7 +235,10 @@ impl LearnSink for UserData {
         if !self.learning {
             return;
         }
-        let e = self.app_prior.entry(app.to_string()).or_insert((0, 0));
+        if !self.app_prior.contains_key(app) {
+            self.app_prior.insert(app.to_string(), (0, 0));
+        }
+        let e = self.app_prior.get_mut(app).expect("just inserted");
         let slot = match lang {
             Lang::En => &mut e.0,
             Lang::Ru => &mut e.1,
@@ -226,18 +246,28 @@ impl LearnSink for UserData {
         *slot = slot.saturating_add(1);
         self.dirty = true;
         let w = w.to_lowercase();
-        if !storable(&w, lang) || self.dict.is_dict_word(&w, lang) {
+        if !storable(&w, lang)
+            || self.learned[ix(lang)].contains_key(&w)
+            || self.dict.is_dict_word(&w, lang)
+        {
             return;
         }
-        let key = (w, lang);
-        if self.pending.len() >= PENDING_CAP && !self.pending.contains_key(&key) {
-            return;
-        }
-        let n = self.pending.entry(key.clone()).or_insert(0);
-        *n += 1;
-        if *n >= LEARNED_K {
-            self.pending.remove(&key);
-            self.add_learned(&key.0, lang, LEARNED_K);
+        let pending_len = self.pending.iter().map(HashMap::len).sum::<usize>();
+        let p = &mut self.pending[ix(lang)];
+        let n = match p.get_mut(&w) {
+            Some(n) => {
+                *n += 1;
+                *n
+            }
+            None if pending_len < PENDING_CAP => {
+                p.insert(w.clone(), 1);
+                1
+            }
+            None => return,
+        };
+        if n >= LEARNED_K {
+            p.remove(&w);
+            self.add_learned(&w, lang, LEARNED_K);
         }
     }
 
