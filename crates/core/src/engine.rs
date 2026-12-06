@@ -30,6 +30,8 @@ pub trait LearnSink {
     fn undo(&mut self, typed_lower: &str, lang: Lang);
     fn manual(&mut self, word_lower: &str, lang: Lang);
     fn accepted(&mut self, word_lower: &str, lang: Lang, app: &str);
+    /// Lookup is case-insensitive: the engine passes the typed text as-is, so implementers
+    /// must lowercase `word` before matching against the (lowercase) stored keys.
     fn autoreplace(&self, word: &str) -> Option<String>;
 }
 

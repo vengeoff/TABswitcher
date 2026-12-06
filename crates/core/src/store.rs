@@ -19,6 +19,8 @@ pub struct Data {
     pub learned: Vec<(String, Lang, u32)>,
     /// (app bundle id, en count, ru count)
     pub app_prior: Vec<(String, u32, u32)>,
+    /// Human-readable notes about skipped rows or failed first-run writes, for the UI.
+    pub warnings: Vec<String>,
 }
 
 pub struct Store {
@@ -47,35 +49,82 @@ impl Store {
             }),
             None => Settings::default(),
         };
+        let mut warnings = Vec::new();
         let exceptions = match self.read("exceptions.txt")? {
-            Some(t) => io::read_words(&t).0,
+            Some(t) => self.checked("exceptions.txt", &t, io::read_words, &mut warnings),
             None => {
                 let merged = format!("{DEFAULT_EXCEPTIONS_EN}\n{DEFAULT_EXCEPTIONS_RU}");
                 let mut words = io::read_words(&merged).0;
                 words.sort_unstable();
-                self.write("exceptions.txt", &io::write_words(&words))?;
+                if let Err(e) = self.write("exceptions.txt", &io::write_words(&words)) {
+                    warnings.push(format!("exceptions.txt: could not write defaults: {e}"));
+                }
                 words
             }
         };
-        let autoreplace = self
-            .read("autoreplace.csv")?
-            .map(|t| io::read_pairs(&t).0)
-            .unwrap_or_default();
-        let learned = self
-            .read("learned.csv")?
-            .map(|t| io::read_learned(&t).0)
-            .unwrap_or_default();
-        let app_prior = self
-            .read("app_prior.csv")?
-            .map(|t| io::read_app_prior(&t).0)
-            .unwrap_or_default();
+        let autoreplace = self.rows("autoreplace.csv", io::read_pairs, &mut warnings)?;
+        let learned = self.rows("learned.csv", io::read_learned, &mut warnings)?;
+        let app_prior = self.rows("app_prior.csv", io::read_app_prior, &mut warnings)?;
         Ok(Data {
             settings,
             exceptions,
             autoreplace,
             learned,
             app_prior,
+            warnings,
         })
+    }
+
+    fn rows<T>(
+        &self,
+        name: &str,
+        parse: fn(&str) -> (Vec<T>, io::Report),
+        warnings: &mut Vec<String>,
+    ) -> std::io::Result<Vec<T>> {
+        Ok(match self.read(name)? {
+            Some(t) => self.checked(name, &t, parse, warnings),
+            None => Vec::new(),
+        })
+    }
+
+    /// Parses `text`; if rows were skipped, backs up the original file and records a warning.
+    fn checked<T>(
+        &self,
+        name: &str,
+        text: &str,
+        parse: fn(&str) -> (Vec<T>, io::Report),
+        warnings: &mut Vec<String>,
+    ) -> Vec<T> {
+        let (items, report) = parse(text);
+        if let Some((line, msg)) = report.errors.first() {
+            let backup = self.backup(name);
+            warnings.push(format!(
+                "{name}: skipped {} invalid row(s), first at line {line}: {msg}{}",
+                report.errors.len(),
+                backup.map_or(String::new(), |b| format!(" (original saved as {b})")),
+            ));
+        }
+        items
+    }
+
+    /// Copies the file to `<name>.bak-<unix ts>[-n]`, never overwriting. Returns the backup name.
+    fn backup(&self, name: &str) -> Option<String> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        for n in 0..1000 {
+            let sfx = if n == 0 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            let b = format!("{name}.bak-{ts}{sfx}");
+            let dst = self.dir.join(&b);
+            if !dst.exists() {
+                return fs::copy(self.dir.join(name), dst).ok().map(|_| b);
+            }
+        }
+        None
     }
 
     /// Each file is written atomically (temp file in the same dir, then rename).
@@ -120,10 +169,16 @@ impl Store {
 fn write_atomic(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
-    let mut f = fs::File::create(&tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    fs::rename(&tmp, dir.join(name))
+    let res = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, dir.join(name))
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
 }
 
 #[cfg(test)]
@@ -167,6 +222,7 @@ mod tests {
             autoreplace: vec![(s("a"), s("b"))],
             learned: vec![(s("hello"), Lang::En, 2)],
             app_prior: vec![(s("com.x"), 1, 2)],
+            warnings: vec![],
         };
         st.save(&d).unwrap();
         assert_eq!(st.load().unwrap(), d);
@@ -217,6 +273,55 @@ mod tests {
             "{names:?}"
         );
         assert!(!dir.join("settings.toml").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn skipped_rows_are_backed_up_and_warned() {
+        let dir = tmp();
+        fs::create_dir_all(&dir).unwrap();
+        let orig = "word,lang,count\nok,en,1\nbad,xx,1\n";
+        fs::write(dir.join("learned.csv"), orig).unwrap();
+        fs::write(dir.join("exceptions.txt"), "fine\nbad word\n").unwrap();
+        let d = Store::new(dir.clone()).load().unwrap();
+        assert_eq!(d.warnings.len(), 2, "{:?}", d.warnings);
+        assert!(
+            d.warnings
+                .iter()
+                .any(|w| w.starts_with("learned.csv: skipped 1") && w.contains("line 3"))
+        );
+        let bak = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains("learned.csv.bak-"))
+            .expect("backup");
+        assert_eq!(fs::read_to_string(bak).unwrap(), orig);
+        // second load must not overwrite the first backup
+        Store::new(dir.clone()).load().unwrap();
+        let n = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("learned.csv.bak-")
+            })
+            .count();
+        assert_eq!(n, 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_seed_write_keeps_defaults_and_warns() {
+        let dir = tmp();
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let d = Store::new(dir.clone()).load().unwrap();
+        assert!(d.exceptions.contains(&s("ssh")));
+        assert!(d.warnings.iter().any(|w| w.starts_with("exceptions.txt")));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 

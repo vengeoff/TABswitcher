@@ -16,9 +16,41 @@ pub struct Report {
 }
 
 const MAX_WORD_CHARS: usize = 64;
+const MAX_TO_CHARS: usize = 1024;
 
 fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Trim, lowercase, and validate a word/key. Shared by readers and add/edit paths so that
+/// anything stored survives a write -> read round trip.
+pub fn normalize_word(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        Err("empty".into())
+    } else if s.starts_with('#') {
+        Err("starts with '#'".into())
+    } else if s.chars().count() > MAX_WORD_CHARS {
+        Err(format!("longer than {MAX_WORD_CHARS} chars"))
+    } else if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Err("whitespace or control character".into())
+    } else {
+        Ok(s.to_lowercase())
+    }
+}
+
+/// `from` goes through `normalize_word`; `to` is kept verbatim (case, spaces, commas).
+pub fn normalize_pair(from: &str, to: &str) -> Result<(String, String), String> {
+    let from = normalize_word(from)?;
+    if to.trim().is_empty() {
+        Err("empty replacement".into())
+    } else if to.chars().count() > MAX_TO_CHARS {
+        Err(format!("replacement longer than {MAX_TO_CHARS} chars"))
+    } else if to.chars().any(|c| c.is_control() && c != '\n') {
+        Err("control character in replacement".into())
+    } else {
+        Ok((from, to.to_string()))
+    }
 }
 
 pub fn read_words(text: &str) -> (Vec<String>, Report) {
@@ -30,18 +62,10 @@ pub fn read_words(text: &str) -> (Vec<String>, Report) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line.chars().count() > MAX_WORD_CHARS {
-            report
-                .errors
-                .push((i + 1, format!("longer than {MAX_WORD_CHARS} chars")));
-        } else if line.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            report
-                .errors
-                .push((i + 1, "whitespace or control character".into()));
-        } else if seen.insert(line.to_lowercase()) {
-            words.push(line.to_lowercase());
-        } else {
-            report.duplicates += 1;
+        match normalize_word(line) {
+            Err(e) => report.errors.push((i + 1, e)),
+            Ok(w) if seen.insert(w.clone()) => words.push(w),
+            Ok(_) => report.duplicates += 1,
         }
     }
     (words, report)
@@ -56,21 +80,31 @@ pub fn write_words(words: &[String]) -> String {
 
 /// Parses CSV into (1-based line, trimmed fields) rows. A first row equal to `header`
 /// (case-insensitive) is skipped; malformed CSV records go to `report.errors`.
-fn csv_rows(text: &str, header: &[&str], report: &mut Report) -> Vec<(usize, Vec<String>)> {
+fn csv_rows(
+    text: &str,
+    header: &[&str],
+    raw_col: Option<usize>,
+    report: &mut Report,
+) -> Vec<(usize, Vec<String>)> {
     let mut rdr = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
-        .trim(csv::Trim::All)
         .from_reader(strip_bom(text).as_bytes());
     let mut rows = Vec::new();
     for (n, rec) in rdr.records().enumerate() {
         match rec {
             Ok(r) => {
                 let line = r.position().map_or(0, |p| p.line() as usize);
-                let f: Vec<String> = r.iter().map(str::to_string).collect();
+                let f: Vec<String> = r
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| if Some(i) == raw_col { x } else { x.trim() }.to_string())
+                    .collect();
                 let is_header = n == 0
                     && f.len() == header.len()
-                    && f.iter().zip(header).all(|(a, b)| a.eq_ignore_ascii_case(b));
+                    && f.iter()
+                        .zip(header)
+                        .all(|(a, b)| a.trim().eq_ignore_ascii_case(b));
                 if !is_header {
                     rows.push((line, f));
                 }
@@ -97,15 +131,15 @@ pub fn read_pairs(text: &str) -> (Vec<(String, String)>, Report) {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for (line, f) in csv_rows(text, &["from", "to"], &mut report) {
-        if f.len() != 2 || f[0].is_empty() || f[1].is_empty() {
-            report
-                .errors
-                .push((line, "expected non-empty from,to".into()));
-        } else if seen.insert(f[0].to_lowercase()) {
-            out.push((f[0].to_lowercase(), f[1].clone()));
-        } else {
-            report.duplicates += 1;
+    for (line, f) in csv_rows(text, &["from", "to"], Some(1), &mut report) {
+        if f.len() != 2 {
+            report.errors.push((line, "expected from,to".into()));
+            continue;
+        }
+        match normalize_pair(&f[0], &f[1]) {
+            Err(e) => report.errors.push((line, e)),
+            Ok(p) if seen.insert(p.0.clone()) => out.push(p),
+            Ok(_) => report.duplicates += 1,
         }
     }
     (out, report)
@@ -131,9 +165,9 @@ pub fn read_learned(text: &str) -> (Vec<(String, Lang, u32)>, Report) {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for (line, f) in csv_rows(text, &["word", "lang", "count"], &mut report) {
+    for (line, f) in csv_rows(text, &["word", "lang", "count"], None, &mut report) {
         let parsed = match f.as_slice() {
-            [w, l, c] if !w.is_empty() => {
+            [w, l, c] if normalize_word(w).is_ok() => {
                 let lang = match l.to_ascii_lowercase().as_str() {
                     "en" => Some(Lang::En),
                     "ru" => Some(Lang::Ru),
@@ -173,7 +207,7 @@ pub fn read_app_prior(text: &str) -> (Vec<(String, u32, u32)>, Report) {
     let mut report = Report::default();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for (line, f) in csv_rows(text, &["app", "en", "ru"], &mut report) {
+    for (line, f) in csv_rows(text, &["app", "en", "ru"], None, &mut report) {
         let parsed = match f.as_slice() {
             [a, en, ru] if !a.is_empty() => en
                 .parse()
@@ -318,6 +352,28 @@ mod tests {
 
         let out = write_words(&[s("z"), s("a")]);
         assert_eq!(write_words(&read_words(&out).0), out);
+    }
+
+    #[test]
+    fn pair_to_is_verbatim_and_roundtrips() {
+        let pairs = vec![(s("k"), s("a, \"b\" c "))];
+        let out = write_pairs(&pairs);
+        assert_eq!(read_pairs(&out).0, pairs);
+        assert_eq!(write_pairs(&read_pairs(&out).0), out);
+        assert!(normalize_pair("a", "   ").is_err());
+        assert!(normalize_pair("a", &"x".repeat(1025)).is_err());
+        assert_eq!(normalize_pair(" A ", " B "), Ok((s("a"), s(" B "))));
+    }
+
+    #[test]
+    fn leading_hash_rejected_and_reported() {
+        assert!(normalize_word("#x").is_err());
+        let (p, r) = read_pairs("#x,y\nok,z\n");
+        assert_eq!(p, vec![(s("ok"), s("z"))]);
+        assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.errors[0].0, 1);
+        let (l, r) = read_learned("#x,en,1\n");
+        assert!(l.is_empty() && r.errors.len() == 1);
     }
 
     #[test]
