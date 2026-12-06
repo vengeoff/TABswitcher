@@ -60,13 +60,24 @@ struct Word {
 }
 
 impl Word {
-    fn new(lang: Lang) -> Word {
+    fn new() -> Word {
         Word {
             typed: String::new(),
             other: String::new(),
-            lang,
+            lang: Lang::En,
             switched: false,
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.typed.is_empty()
+    }
+
+    /// Empties the word, keeping its buffers.
+    fn clear(&mut self) {
+        self.typed.clear();
+        self.other.clear();
+        self.switched = false;
     }
 
     fn len(&self) -> usize {
@@ -80,9 +91,10 @@ impl Word {
     }
 }
 
-/// Lowercase letters-only form the detector and learning use.
-fn lower(w: &str, lang: Lang) -> String {
-    clean(w, lang).0
+/// Lowercase form for learning (outer punctuation stripped); None unless it is a letters-only word.
+fn learn_form(w: &str, lang: Lang) -> Option<String> {
+    let (c, ok) = clean(w, lang);
+    (ok && !c.is_empty() && !w.chars().any(char::is_numeric)).then_some(c)
 }
 
 /// `ПРивет` -> `Привет`; at least 2 lowercase letters after, so `IDs`, `PCs` stay.
@@ -104,12 +116,13 @@ pub struct Engine {
     user: Box<dyn UserState>,
     /// Word being typed; empty between words.
     cur: Word,
-    /// Last completed word and the boundary chars typed after it (for on_convert_last).
-    prev: Option<(Word, String)>,
+    /// Last completed word (empty if none) and the boundary chars typed after it, for on_convert_last.
+    prev: Word,
+    tail: String,
     /// Right after an auto switch, until the next key: the layout the word was typed in and,
     /// for a boundary switch, the boundary char in that layout.
     undo: Option<(Lang, Option<char>)>,
-    /// Last completed word (lower, lang, app); accepted at the next word boundary or reset.
+    /// Last completed word (learn form, lang, app); accepted at the next word boundary or reset.
     pending: Option<(String, Lang, String)>,
 }
 
@@ -131,19 +144,31 @@ impl Engine {
             detector,
             settings,
             user,
-            cur: Word::new(Lang::En),
-            prev: None,
+            cur: Word::new(),
+            prev: Word::new(),
+            tail: String::new(),
             undo: None,
             pending: None,
         }
     }
 
     pub fn set_settings(&mut self, s: Settings) {
+        let pause =
+            s.enabled != self.settings.enabled || s.excluded_apps != self.settings.excluded_apps;
         self.settings = s;
+        if pause {
+            self.on_reset();
+        }
     }
 
+    /// Handles one key-down. Contract with the caller (Task 8):
+    /// - `layout` is the current input source. Right after an action with `switch_to`, it must
+    ///   already equal that layout: update the cached layout synchronously when scheduling the switch.
+    /// - Events the caller posts to carry out an action are not fed back here.
     pub fn on_key(&mut self, k: KeyInput, layout: Lang, app: &str) -> Action {
         if !self.settings.enabled || self.excluded(app) {
+            // Keys reach the screen unseen, so nothing typed before can be trusted.
+            self.on_reset();
             return Action::None;
         }
         self.undo = None;
@@ -155,12 +180,12 @@ impl Engine {
             if self.cur.typed.pop().is_some() {
                 self.cur.other.pop();
             } else {
-                self.prev = None;
+                self.prev.clear();
             }
             return Action::None;
         }
         // Layout switched by hand mid-word: the word on screen is mixed.
-        if !self.cur.typed.is_empty() && layout != self.cur.lang {
+        if !self.cur.is_empty() && layout != self.cur.lang {
             self.on_reset();
         }
         let (here, there) = match whitespace(k.keycode) {
@@ -176,7 +201,7 @@ impl Engine {
         if here.is_alphabetic()
             || there.is_alphabetic()
             || here.is_numeric()
-            || (!self.cur.typed.is_empty() && matches!(here, '\'' | '-'))
+            || (!self.cur.is_empty() && matches!(here, '\'' | '-'))
         {
             self.push(here, there, layout)
         } else {
@@ -184,10 +209,13 @@ impl Engine {
         }
     }
 
+    /// Forgets the current and previous word. The caller (Task 8) calls it on mouse clicks,
+    /// focus and app changes, and after the selection hotkeys (convert selection, transliterate,
+    /// toggle case).
     pub fn on_reset(&mut self) {
         self.flush_pending();
-        self.cur = Word::new(Lang::En);
-        self.prev = None;
+        self.cur.clear();
+        self.prev.clear();
         self.undo = None;
     }
 
@@ -198,25 +226,28 @@ impl Engine {
         // An auto switch the user already reverted by hand is not undone again.
         let undo = self.undo.take().filter(|&(lang, _)| layout != lang);
         // Undo targets the same word: cur after an early switch, prev after a boundary switch.
-        let (w, mut tail) = if !self.cur.typed.is_empty() {
+        // An undone early switch leaves the word in cur; once finished it is reported to
+        // `accepted()` like any kept word (the user kept it in the original layout).
+        let (w, mut tail) = if !self.cur.is_empty() {
             (&mut self.cur, None)
-        } else if let Some((w, t)) = &mut self.prev {
-            (w, Some(t))
+        } else if !self.prev.is_empty() {
+            (&mut self.prev, Some(&mut self.tail))
         } else {
             return Action::None;
         };
         let delete = w.len() + tail.as_ref().map_or(0, |t| t.chars().count());
         w.flip();
         w.switched = true;
-        let typed = lower(&w.typed, w.lang);
-        if let Some((_, b)) = undo {
-            self.user.undo(&typed, w.lang);
-            if let (Some(t), Some(b)) = (tail.as_mut(), b) {
-                t.clear();
-                t.push(b);
+        if let (Some(t), Some((_, Some(b)))) = (tail.as_mut(), undo) {
+            t.clear();
+            t.push(b);
+        }
+        if let Some(t) = learn_form(&w.typed, w.lang) {
+            if undo.is_some() {
+                self.user.undo(&t, w.lang);
+            } else {
+                self.user.manual(&t, w.lang);
             }
-        } else {
-            self.user.manual(&typed, w.lang);
         }
         let mut insert = w.typed.clone();
         if let Some(t) = tail {
@@ -252,8 +283,9 @@ impl Engine {
     }
 
     fn push(&mut self, here: char, there: char, layout: Lang) -> Action {
-        if self.cur.typed.is_empty() {
-            self.cur = Word::new(layout);
+        if self.cur.is_empty() {
+            self.cur.clear();
+            self.cur.lang = layout;
         }
         self.cur.typed.push(here);
         self.cur.other.push(there);
@@ -286,14 +318,18 @@ impl Engine {
     }
 
     fn boundary(&mut self, here: char, there: char, app: &str) -> Action {
-        if self.cur.typed.is_empty() {
-            if let Some((_, tail)) = &mut self.prev {
-                tail.push(here);
+        if self.cur.is_empty() {
+            if !self.prev.is_empty() {
+                self.tail.push(here);
             }
             return Action::None;
         }
         self.flush_pending();
-        let mut w = std::mem::replace(&mut self.cur, Word::new(Lang::En));
+        // The finished word becomes prev; the old prev's buffers serve the next word.
+        std::mem::swap(&mut self.cur, &mut self.prev);
+        self.cur.clear();
+        self.tail.clear();
+        let w = &mut self.prev;
         let delete = w.len();
         let replace = |insert, switch_to| Action::Replace {
             delete,
@@ -303,10 +339,10 @@ impl Engine {
         };
         let ar = self.user.autoreplace(&w.typed);
         if let Some(r) = ar.or_else(|| self.user.autoreplace(&w.other)) {
-            self.prev = None;
+            w.clear();
             return replace(r, None);
         }
-        if self.settings.auto_switch
+        let (tail, action) = if self.settings.auto_switch
             && !w.switched
             && self
                 .detector
@@ -315,26 +351,17 @@ impl Engine {
         {
             self.undo = Some((w.lang, Some(here)));
             w.flip();
-            let (insert, lang) = (w.typed.clone(), w.lang);
-            self.finish(w, there, app);
-            return replace(insert, Some(lang));
-        }
-        let fix = two_capitals(&w.typed).filter(|_| self.settings.fix_two_capitals);
-        let action = match fix {
-            Some(f) => {
-                w.other = self.keymap.convert(&f, w.lang, w.lang.other());
-                w.typed.clone_from(&f);
-                replace(f, None)
-            }
-            None => Action::None,
+            (there, replace(w.typed.clone(), Some(w.lang)))
+        } else if let Some(f) = two_capitals(&w.typed).filter(|_| self.settings.fix_two_capitals) {
+            w.other = self.keymap.convert(&f, w.lang, w.lang.other());
+            w.typed.clone_from(&f);
+            (here, replace(f, None))
+        } else {
+            (here, Action::None)
         };
-        self.finish(w, here, app);
+        self.tail.push(tail);
+        self.pending = learn_form(&w.typed, w.lang).map(|t| (t, w.lang, app.to_string()));
         action
-    }
-
-    fn finish(&mut self, w: Word, tail: char, app: &str) {
-        self.pending = Some((lower(&w.typed, w.lang), w.lang, app.to_string()));
-        self.prev = Some((w, tail.to_string()));
     }
 }
 
@@ -426,6 +453,7 @@ mod tests {
         fn key(&self, c: char, from: Lang) -> KeyInput {
             let (keycode, shift) = match c {
                 ' ' => (49, false),
+                '\n' => (36, false),
                 _ => self.km.key_for(from, c).unwrap(),
             };
             KeyInput {
@@ -736,7 +764,24 @@ mod tests {
     }
 
     #[test]
-    fn disabled_does_nothing_and_keeps_the_buffer() {
+    fn excluded_app_drops_state_typed_before() {
+        let mut s = Sim::new(
+            |s| {
+                s.early_switch = false;
+                s.excluded_apps = vec!["com.other".into()];
+            },
+            Stub::default(),
+        );
+        s.typ("ghb", En);
+        let x = s.key('x', En);
+        assert_eq!(s.e.on_key(x, En, "com.other"), Action::None);
+        // Only the fresh word is converted, not the stale `ghb`.
+        assert_eq!(s.typ("dtn", En), none(3));
+        assert_eq!(s.convert(), rep(3, "вет", Some(Ru), false));
+    }
+
+    #[test]
+    fn disabled_does_nothing_and_drops_state() {
         let mut s = Sim::plain();
         s.typ("ghb", En);
         s.e.set_settings(Settings {
@@ -749,9 +794,69 @@ mod tests {
             early_switch: false,
             ..Settings::default()
         });
+        // `ghbx dtn` is on screen: only `dtn` is the current word.
+        assert_eq!(s.typ("dtn", En), none(3));
+        assert_eq!(s.convert(), rep(3, "вет", Some(Ru), false));
+    }
+
+    #[test]
+    fn changing_exclusions_resets_other_changes_keep() {
+        let excl = |sound| Settings {
+            early_switch: false,
+            excluded_apps: vec!["com.other".into()],
+            sound,
+            ..Settings::default()
+        };
+        let mut s = Sim::plain();
+        s.typ("hello", En);
+        s.e.set_settings(excl(false));
+        assert_eq!(s.convert(), Action::None);
+        s.typ("hello", En);
+        s.e.set_settings(excl(true));
+        assert_eq!(s.convert(), rep(5, "руддщ", Some(Ru), false));
+    }
+
+    #[test]
+    fn learning_gets_only_letter_words() {
+        let mut s = Sim::plain();
+        s.typ("123 ntcn1 hello ", En);
+        s.e.on_reset();
+        assert_eq!(s.calls(), [format!("accepted:hello:En:{APP}")]);
+        let mut s = Sim::plain();
+        s.typ("ntcn1", En);
+        assert_eq!(s.convert(), rep(5, "тест1", Some(Ru), false));
+        assert!(s.calls().is_empty());
+    }
+
+    #[test]
+    fn backspace_on_empty_buffer_drops_previous_word() {
+        let mut s = Sim::plain();
+        s.typ("hello ", En);
+        s.press(KeyInput {
+            keycode: 51,
+            ..KeyInput::default()
+        });
+        assert_eq!(s.convert(), Action::None);
+    }
+
+    #[test]
+    fn undo_after_return_restores_newline() {
+        let mut s = Sim::plain();
         assert_eq!(
-            s.typ("dtn ", En),
-            with_last(none(4), rep(6, "привет", Some(Ru), true))
+            s.typ("ghbdtn\n", En),
+            with_last(none(7), rep(6, "привет", Some(Ru), true))
         );
+        assert_eq!(s.convert(), rep(7, "ghbdtn\n", Some(En), false));
+    }
+
+    #[test]
+    fn trailing_period_in_english_word() {
+        let mut s = Sim::plain();
+        // EN `.` is RU `ю`, so it stays in the word; the detector strips it.
+        assert_eq!(s.typ("hello. ", En), none(7));
+        // RU `.` is shift+7 (EN `&`): a boundary, re-posted after the switch.
+        let mut want = none(8);
+        want[6] = rep(6, "привет", Some(Ru), true);
+        assert_eq!(s.typ("ghbdtn& ", En), want);
     }
 }
