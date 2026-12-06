@@ -1,0 +1,349 @@
+//! Plain TXT/CSV import/export formats (also used on disk by `store`).
+
+use crate::layout::Lang;
+use std::collections::HashSet;
+
+pub enum Mode {
+    Merge,
+    Replace,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Report {
+    pub added: usize,
+    pub duplicates: usize,
+    pub errors: Vec<(usize, String)>,
+}
+
+const MAX_WORD_CHARS: usize = 64;
+
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+pub fn read_words(text: &str) -> (Vec<String>, Report) {
+    let mut report = Report::default();
+    let mut seen = HashSet::new();
+    let mut words = Vec::new();
+    for (i, line) in strip_bom(text).lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.chars().count() > MAX_WORD_CHARS {
+            report
+                .errors
+                .push((i + 1, format!("longer than {MAX_WORD_CHARS} chars")));
+        } else if line.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            report
+                .errors
+                .push((i + 1, "whitespace or control character".into()));
+        } else if seen.insert(line.to_lowercase()) {
+            words.push(line.to_lowercase());
+        } else {
+            report.duplicates += 1;
+        }
+    }
+    (words, report)
+}
+
+pub fn write_words(words: &[String]) -> String {
+    let mut w: Vec<&str> = words.iter().map(String::as_str).collect();
+    w.sort_unstable();
+    w.dedup();
+    w.iter().map(|x| format!("{x}\n")).collect()
+}
+
+/// Parses CSV into (1-based line, trimmed fields) rows. A first row equal to `header`
+/// (case-insensitive) is skipped; malformed CSV records go to `report.errors`.
+fn csv_rows(text: &str, header: &[&str], report: &mut Report) -> Vec<(usize, Vec<String>)> {
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_reader(strip_bom(text).as_bytes());
+    let mut rows = Vec::new();
+    for (n, rec) in rdr.records().enumerate() {
+        match rec {
+            Ok(r) => {
+                let line = r.position().map_or(0, |p| p.line() as usize);
+                let f: Vec<String> = r.iter().map(str::to_string).collect();
+                let is_header = n == 0
+                    && f.len() == header.len()
+                    && f.iter().zip(header).all(|(a, b)| a.eq_ignore_ascii_case(b));
+                if !is_header {
+                    rows.push((line, f));
+                }
+            }
+            Err(e) => {
+                let line = e.position().map_or(0, |p| p.line() as usize);
+                report.errors.push((line, e.to_string()));
+            }
+        }
+    }
+    rows
+}
+
+fn write_csv(header: &[&str], rows: Vec<Vec<String>>) -> String {
+    let mut w = csv::WriterBuilder::new().from_writer(Vec::new());
+    w.write_record(header).expect("write to Vec");
+    for r in rows {
+        w.write_record(r).expect("write to Vec");
+    }
+    String::from_utf8(w.into_inner().expect("flush Vec")).expect("utf-8 in, utf-8 out")
+}
+
+pub fn read_pairs(text: &str) -> (Vec<(String, String)>, Report) {
+    let mut report = Report::default();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (line, f) in csv_rows(text, &["from", "to"], &mut report) {
+        if f.len() != 2 || f[0].is_empty() || f[1].is_empty() {
+            report
+                .errors
+                .push((line, "expected non-empty from,to".into()));
+        } else if seen.insert(f[0].to_lowercase()) {
+            out.push((f[0].to_lowercase(), f[1].clone()));
+        } else {
+            report.duplicates += 1;
+        }
+    }
+    (out, report)
+}
+
+pub fn write_pairs(pairs: &[(String, String)]) -> String {
+    let mut p = pairs.to_vec();
+    p.sort();
+    write_csv(
+        &["from", "to"],
+        p.into_iter().map(|(a, b)| vec![a, b]).collect(),
+    )
+}
+
+fn lang_str(l: Lang) -> &'static str {
+    match l {
+        Lang::En => "en",
+        Lang::Ru => "ru",
+    }
+}
+
+pub fn read_learned(text: &str) -> (Vec<(String, Lang, u32)>, Report) {
+    let mut report = Report::default();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (line, f) in csv_rows(text, &["word", "lang", "count"], &mut report) {
+        let parsed = match f.as_slice() {
+            [w, l, c] if !w.is_empty() => {
+                let lang = match l.to_ascii_lowercase().as_str() {
+                    "en" => Some(Lang::En),
+                    "ru" => Some(Lang::Ru),
+                    _ => None,
+                };
+                lang.zip(c.parse::<u32>().ok())
+                    .map(|(l, c)| (w.to_lowercase(), l, c))
+            }
+            _ => None,
+        };
+        match parsed {
+            None => report
+                .errors
+                .push((line, "expected word,en|ru,count".into())),
+            Some(row) if seen.insert((row.0.clone(), row.1)) => out.push(row),
+            Some(_) => report.duplicates += 1,
+        }
+    }
+    (out, report)
+}
+
+pub fn write_learned(rows: &[(String, Lang, u32)]) -> String {
+    let mut r: Vec<_> = rows
+        .iter()
+        .map(|(w, l, c)| (w.clone(), lang_str(*l), *c))
+        .collect();
+    r.sort();
+    write_csv(
+        &["word", "lang", "count"],
+        r.into_iter()
+            .map(|(w, l, c)| vec![w, l.into(), c.to_string()])
+            .collect(),
+    )
+}
+
+pub fn read_app_prior(text: &str) -> (Vec<(String, u32, u32)>, Report) {
+    let mut report = Report::default();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (line, f) in csv_rows(text, &["app", "en", "ru"], &mut report) {
+        let parsed = match f.as_slice() {
+            [a, en, ru] if !a.is_empty() => en
+                .parse()
+                .ok()
+                .zip(ru.parse().ok())
+                .map(|(e, r)| (a.clone(), e, r)),
+            _ => None,
+        };
+        match parsed {
+            None => report.errors.push((line, "expected app,en,ru".into())),
+            Some(row) if seen.insert(row.0.clone()) => out.push(row),
+            Some(_) => report.duplicates += 1,
+        }
+    }
+    (out, report)
+}
+
+pub fn write_app_prior(rows: &[(String, u32, u32)]) -> String {
+    let mut r = rows.to_vec();
+    r.sort();
+    write_csv(
+        &["app", "en", "ru"],
+        r.into_iter()
+            .map(|(a, e, u)| vec![a, e.to_string(), u.to_string()])
+            .collect(),
+    )
+}
+
+/// Adds items whose key is not present yet. An existing key keeps its current value and
+/// counts as a duplicate (also for repeated keys inside `new`). `Replace` clears `into` first.
+pub fn merge<T: Clone + PartialEq>(
+    into: &mut Vec<T>,
+    new: Vec<T>,
+    key: impl Fn(&T) -> String,
+    mode: Mode,
+    report: &mut Report,
+) {
+    if matches!(mode, Mode::Replace) {
+        into.clear();
+    }
+    let mut keys: HashSet<String> = into.iter().map(&key).collect();
+    for item in new {
+        if keys.insert(key(&item)) {
+            into.push(item);
+            report.added += 1;
+        } else {
+            report.duplicates += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(x: &str) -> String {
+        x.to_string()
+    }
+
+    #[test]
+    fn words_basic_rules() {
+        let text = "\u{feff}# comment\r\n  Hello \r\n\r\nworld\nHELLO\n";
+        let (w, r) = read_words(text);
+        assert_eq!(w, vec![s("hello"), s("world")]);
+        assert_eq!(r.duplicates, 1);
+        assert!(r.errors.is_empty());
+    }
+
+    #[test]
+    fn words_errors() {
+        let long = "a".repeat(65);
+        let text = format!("ok\ntwo words\n{long}\nta\tb\nbad\u{7}\nfine\n");
+        let (w, r) = read_words(&text);
+        assert_eq!(w, vec![s("ok"), s("fine")]);
+        let lines: Vec<usize> = r.errors.iter().map(|e| e.0).collect();
+        assert_eq!(lines, vec![2, 3, 4, 5]);
+        let (w, r) = read_words(&"я".repeat(64));
+        assert_eq!(w.len(), 1);
+        assert!(r.errors.is_empty());
+    }
+
+    #[test]
+    fn words_write_sorted_with_newline() {
+        assert_eq!(write_words(&[s("b"), s("a")]), "a\nb\n");
+        assert_eq!(write_words(&[]), "");
+    }
+
+    #[test]
+    fn pairs_header_quotes_errors() {
+        let text = "from,to\n\"a,b\",\"x \"\"y\"\"\"\nnoto\nfoo,bar\nFoo,baz\n,empty\n";
+        let (p, r) = read_pairs(text);
+        assert_eq!(p, vec![(s("a,b"), s("x \"y\"")), (s("foo"), s("bar"))]);
+        assert_eq!(r.duplicates, 1);
+        let lines: Vec<usize> = r.errors.iter().map(|e| e.0).collect();
+        assert_eq!(lines, vec![3, 6]);
+    }
+
+    #[test]
+    fn pairs_without_header() {
+        let (p, r) = read_pairs("\u{feff}a,b\r\nc,d\r\n");
+        assert_eq!(p, vec![(s("a"), s("b")), (s("c"), s("d"))]);
+        assert!(r.errors.is_empty());
+    }
+
+    #[test]
+    fn learned_rules() {
+        let text =
+            "word,lang,count\nПривет,ru,3\nhello,EN,2\nbad,de,1\nx,en,-1\ny,en\nhello,en,9\n";
+        let (l, r) = read_learned(text);
+        assert_eq!(
+            l,
+            vec![(s("привет"), Lang::Ru, 3), (s("hello"), Lang::En, 2)]
+        );
+        assert_eq!(r.duplicates, 1);
+        let lines: Vec<usize> = r.errors.iter().map(|e| e.0).collect();
+        assert_eq!(lines, vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn app_prior_roundtrip() {
+        let rows = vec![(s("com.b"), 1, 2), (s("com.a"), 3, 4)];
+        let out = write_app_prior(&rows);
+        assert_eq!(out, "app,en,ru\ncom.a,3,4\ncom.b,1,2\n");
+        assert_eq!(read_app_prior(&out).0.len(), 2);
+    }
+
+    #[test]
+    fn writers_canonical_and_roundtrip() {
+        let pairs = vec![(s("b"), s("1,2")), (s("a"), s("x\ny"))];
+        let out = write_pairs(&pairs);
+        assert!(out.starts_with("from,to\na,"));
+        assert_eq!(write_pairs(&read_pairs(&out).0), out);
+
+        let learned = vec![
+            (s("b"), Lang::Ru, 1),
+            (s("a"), Lang::Ru, 2),
+            (s("a"), Lang::En, 3),
+        ];
+        let out = write_learned(&learned);
+        assert_eq!(out, "word,lang,count\na,en,3\na,ru,2\nb,ru,1\n");
+        assert_eq!(write_learned(&read_learned(&out).0), out);
+
+        let out = write_words(&[s("z"), s("a")]);
+        assert_eq!(write_words(&read_words(&out).0), out);
+    }
+
+    #[test]
+    fn merge_modes() {
+        let mut r = Report::default();
+        let mut v = vec![(s("a"), s("old"))];
+        let new = vec![(s("a"), s("new")), (s("b"), s("x")), (s("b"), s("y"))];
+        merge(&mut v, new.clone(), |p| p.0.clone(), Mode::Merge, &mut r);
+        assert_eq!(v, vec![(s("a"), s("old")), (s("b"), s("x"))]);
+        assert_eq!((r.added, r.duplicates), (1, 2));
+
+        let mut r = Report::default();
+        merge(&mut v, new, |p| p.0.clone(), Mode::Replace, &mut r);
+        assert_eq!(v, vec![(s("a"), s("new")), (s("b"), s("x"))]);
+        assert_eq!((r.added, r.duplicates), (2, 1));
+    }
+
+    #[test]
+    fn real_defaults_have_no_errors() {
+        for t in [
+            include_str!("../../../assets/defaults/exceptions-en.txt"),
+            include_str!("../../../assets/defaults/exceptions-ru.txt"),
+        ] {
+            let (w, r) = read_words(t);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert!(w.len() > 100);
+        }
+    }
+}
