@@ -8,6 +8,14 @@ pub enum Mode {
     Replace,
 }
 
+/// The user lists that can be imported and exported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Exceptions,
+    Autoreplace,
+    Learned,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
     pub added: usize,

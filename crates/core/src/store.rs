@@ -166,7 +166,8 @@ impl Store {
     }
 }
 
-fn write_atomic(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+/// Writes `dir/name` via a temp file in `dir` and a rename.
+pub fn write_atomic(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
     let res = (|| {

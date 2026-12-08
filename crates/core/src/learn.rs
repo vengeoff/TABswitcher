@@ -167,6 +167,78 @@ impl UserData {
         v
     }
 
+    /// Imports one list from its file format (`text`) with `io::merge` semantics. Learned rows
+    /// go through the same privacy filter and cap as loaded ones; rows rejected there are
+    /// reported with line 0 (the reader keeps no line numbers for parsed rows).
+    pub fn import(&mut self, kind: io::Kind, text: &str, mode: io::Mode) -> io::Report {
+        let report = match kind {
+            io::Kind::Exceptions => {
+                let (new, mut r) = io::read_words(text);
+                let mut cur = self.exceptions();
+                io::merge(&mut cur, new, String::clone, mode, &mut r);
+                self.exceptions = cur.into_iter().collect();
+                r
+            }
+            io::Kind::Autoreplace => {
+                let (new, mut r) = io::read_pairs(text);
+                let mut cur = self.autoreplace_pairs();
+                io::merge(&mut cur, new, |p| p.0.clone(), mode, &mut r);
+                self.autoreplace = cur.into_iter().collect();
+                r
+            }
+            io::Kind::Learned => {
+                let (rows, mut r) = io::read_learned(text);
+                let mut new = Vec::new();
+                for (w, l, c) in rows {
+                    if storable(&w, l) {
+                        new.push((w, l, c));
+                    } else {
+                        r.errors.push((
+                            0,
+                            format!(
+                                "\"{w}\": must be {MIN_CHARS}-{MAX_CHARS} letters of its language"
+                            ),
+                        ));
+                    }
+                }
+                let mut cur = self.learned_rows();
+                io::merge(
+                    &mut cur,
+                    new,
+                    |(w, l, _)| format!("{w} {}", ix(*l)),
+                    mode,
+                    &mut r,
+                );
+                if cur.len() > LEARNED_CAP {
+                    // Only new rows can exceed the cap: they are appended after the existing ones.
+                    let over = cur.len() - LEARNED_CAP;
+                    cur.truncate(LEARNED_CAP);
+                    r.added = r.added.saturating_sub(over);
+                    r.errors.push((
+                        0,
+                        format!("{over} row(s) over the {LEARNED_CAP}-word limit"),
+                    ));
+                }
+                self.learned = Default::default();
+                for (w, l, c) in cur {
+                    self.learned[ix(l)].insert(w, c);
+                }
+                r
+            }
+        };
+        self.dirty = true;
+        report
+    }
+
+    /// One list in its canonical file format.
+    pub fn export(&self, kind: io::Kind) -> String {
+        match kind {
+            io::Kind::Exceptions => io::write_words(&self.exceptions()),
+            io::Kind::Autoreplace => io::write_pairs(&self.autoreplace_pairs()),
+            io::Kind::Learned => io::write_learned(&self.learned_rows()),
+        }
+    }
+
     fn add_learned(&mut self, word: &str, lang: Lang, n: u32) {
         if !self.learning || !storable(word, lang) {
             return;

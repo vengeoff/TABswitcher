@@ -357,3 +357,46 @@ fn engine_stops_switching_after_two_undos() {
     }
     assert_eq!(typ(&mut e, &mut layout, "ghbdtn "), Action::None);
 }
+
+#[test]
+fn import_merge_replace_and_export_roundtrip() {
+    use crate::io::{Kind, Mode};
+    let mut u = user();
+    u.add_exception("ssh").unwrap();
+    u.take_dirty();
+    let r = u.import(Kind::Exceptions, "SSH\ngit\nbad word\n", Mode::Merge);
+    assert_eq!((r.added, r.duplicates, r.errors.len()), (1, 1, 1));
+    assert_eq!(u.exceptions(), vec!["git".to_string(), "ssh".to_string()]);
+    assert!(u.take_dirty());
+    let r = u.import(Kind::Exceptions, "vim\n", Mode::Replace);
+    assert_eq!(r.added, 1);
+    assert_eq!(u.exceptions(), vec!["vim".to_string()]);
+
+    u.set_autoreplace("a", "old").unwrap();
+    let r = u.import(
+        Kind::Autoreplace,
+        "from,to\na,new\nb,\"x, y\"\n",
+        Mode::Merge,
+    );
+    assert_eq!((r.added, r.duplicates), (1, 1));
+    assert_eq!(u.autoreplace("a").as_deref(), Some("old"));
+
+    // Privacy filter: digits and too-short words are rejected, case is normalized.
+    let r = u.import(
+        Kind::Learned,
+        "word,lang,count\nHello,en,3\nпривет,ru,2\nab1,en,1\nx,en,1\n",
+        Mode::Merge,
+    );
+    assert_eq!(r.added, 2);
+    assert_eq!(r.errors.len(), 2, "{:?}", r.errors);
+    assert_eq!(u.learned("hello", En), 3);
+    assert_eq!(u.learned("привет", Ru), 2);
+
+    for kind in [Kind::Exceptions, Kind::Autoreplace, Kind::Learned] {
+        let text = u.export(kind);
+        let mut v = user();
+        let r = v.import(kind, &text, Mode::Replace);
+        assert!(r.errors.is_empty(), "{kind:?}: {:?}", r.errors);
+        assert_eq!(v.export(kind), text, "{kind:?}");
+    }
+}

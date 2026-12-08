@@ -1,5 +1,8 @@
 //! macOS integration: event tap, input sources, synthetic input, selection, permissions.
 
+uniffi::setup_scaffolding!();
+
+pub mod ffi;
 pub mod hotkey;
 mod inject;
 mod input_source;

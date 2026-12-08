@@ -6,8 +6,20 @@ license.workspace = true
 
 [lib]
 name = "tabswitcher"
+# staticlib links into the app; cdylib is what `uniffi-bindgen generate --library` reads.
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+# Bindgen CLI only; the shipping library never depends on it.
+cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
 tabswitcher-core = { path = "../core" }
 core-foundation = "0.10"
 core-graphics = "0.25"

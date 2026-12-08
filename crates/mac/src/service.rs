@@ -246,6 +246,7 @@ struct Threads {
 pub struct Service {
     inner: Arc<Inner>,
     threads: Mutex<Option<Threads>>,
+    warnings: Vec<String>,
 }
 
 impl Service {
@@ -306,7 +307,18 @@ impl Service {
                 stop_saver,
                 saver,
             })),
+            warnings: data.warnings,
         })
+    }
+
+    /// The current input source, if it is EN or RU.
+    pub fn layout(&self) -> Option<Lang> {
+        self.inner.layout()
+    }
+
+    /// Skipped-row and first-run notes from loading the store, for the UI.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// Stops the tap and the saver, then saves. Idempotent; also run on drop.
