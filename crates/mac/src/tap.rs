@@ -1,8 +1,8 @@
 //! The event tap thread: feeds key-downs to the engine, runs hotkeys, carries out actions.
 
 use crate::hotkey::{CMD, CTRL, Command, DoubleShift, OPT, SHIFT};
-use crate::input_source::kTISNotifySelectedKeyboardInputSourceChanged;
-use crate::service::{Event, Inner, ServiceError};
+use crate::input_source::{kTISNotifySelectedKeyboardInputSourceChanged, main_async};
+use crate::service::{Event, Inner, ServiceError, lock};
 use crate::{inject, selection};
 use core_foundation::base::TCFType;
 use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
@@ -15,6 +15,7 @@ use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -96,7 +97,11 @@ fn run(inner: Arc<Inner>, ready: mpsc::Sender<CFRunLoop>) {
             CGEventType::RightMouseDown,
             CGEventType::OtherMouseDown,
         ],
-        move |proxy, ty, ev| callback(&i, &st, &p, proxy, ty, ev),
+        // A panic must not unwind into CoreGraphics (abort): pass the event through instead.
+        move |proxy, ty, ev| {
+            catch_unwind(AssertUnwindSafe(|| callback(&i, &st, &p, proxy, ty, ev)))
+                .unwrap_or(CallbackResult::Keep)
+        },
     ) else {
         return;
     };
@@ -111,12 +116,12 @@ fn run(inner: Arc<Inner>, ready: mpsc::Sender<CFRunLoop>) {
     // SAFETY: reading a CF constant.
     rl.add_source(&src, unsafe { kCFRunLoopCommonModes });
     tap.enable();
-    let observer = Arc::as_ptr(&inner) as *const c_void;
+    // Owned reference for the observer, released after it is removed (below).
+    let observer = Arc::into_raw(inner) as *const c_void;
     // SAFETY: plain getter of the shared center.
     let center = unsafe { CFNotificationCenterGetDistributedCenter() };
-    // Delivered on the main run loop (checked on macOS 26), not this one; `observer` stays
-    // valid until removed below because this thread holds `inner`.
-    // SAFETY: valid center, callback and framework constant name.
+    // Delivered on the main run loop (checked on macOS 26), not this one.
+    // SAFETY: valid center, callback and framework constant name; `observer` is an owned Arc.
     unsafe {
         CFNotificationCenterAddObserver(
             center,
@@ -132,6 +137,13 @@ fn run(inner: Arc<Inner>, ready: mpsc::Sender<CFRunLoop>) {
     }
     // SAFETY: same center and observer as registered above.
     unsafe { CFNotificationCenterRemoveEveryObserver(center, observer) };
+    // Release on the main queue: a callback already running there (when `stop` is called off
+    // main) finishes before the reference goes away.
+    extern "C" fn release(ctx: *mut c_void) {
+        // SAFETY: the Arc leaked for the observer above, reclaimed exactly once.
+        drop(unsafe { Arc::from_raw(ctx as *const Inner) });
+    }
+    main_async(observer as *mut c_void, release);
 }
 
 extern "C" fn on_source_changed(
@@ -141,10 +153,12 @@ extern "C" fn on_source_changed(
     _object: *const c_void,
     _info: *const c_void,
 ) {
-    // SAFETY: `observer` is the `Inner` registered in `run`, alive until it is unregistered.
+    // SAFETY: `observer` is the Arc leaked in `run`; it is released on the main queue (this
+    // thread) only after the observer is removed, so it is alive here.
     let inner = unsafe { &*(observer as *const Inner) };
-    // On the main thread, where TIS calls belong.
-    inner.refresh_layout();
+    // On the main thread, where TIS calls belong. A panic (e.g. in the listener) must not
+    // unwind into CoreFoundation.
+    let _ = catch_unwind(AssertUnwindSafe(|| inner.refresh_layout()));
 }
 
 fn frontmost_app() -> String {
@@ -200,7 +214,7 @@ fn callback(
             // Mouse down: the caret may have moved.
             st.double.interrupt();
             refresh(inner, st, true);
-            inner.engine.lock().unwrap().on_reset();
+            lock(&inner.engine).on_reset();
             CallbackResult::Keep
         }
     }
@@ -212,7 +226,7 @@ fn refresh(inner: &Arc<Inner>, st: &mut State, again: bool) {
     st.stale = again;
     let app = frontmost_app();
     if app != st.app {
-        inner.engine.lock().unwrap().on_reset();
+        lock(&inner.engine).on_reset();
         st.app = app;
     }
     inner.refresh_layout_async();
@@ -228,16 +242,16 @@ fn key_down(
     let keycode = keycode(ev);
     let fl = ev.get_flags();
     let m = mods(fl);
-    let hotkey = inner.hotkeys.lock().unwrap().combo(m, keycode);
+    let secure = secure_input();
+    let hotkey = lock(&inner.hotkeys).combo(m, keycode, secure);
     if let Some(cmd) = hotkey {
         if ev.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0 {
             command(inner, cmd, proxy);
         }
         return CallbackResult::Drop;
     }
-    // SAFETY: plain query.
-    if unsafe { IsSecureEventInputEnabled() } != 0 {
-        inner.engine.lock().unwrap().on_reset();
+    if secure {
+        lock(&inner.engine).on_reset();
         return CallbackResult::Keep;
     }
     let k = KeyInput {
@@ -252,10 +266,10 @@ fn key_down(
         refresh(inner, st, k.cmd || k.ctrl);
     }
     let Some(layout) = inner.layout() else {
-        inner.engine.lock().unwrap().on_reset();
+        lock(&inner.engine).on_reset();
         return CallbackResult::Keep;
     };
-    let action = inner.engine.lock().unwrap().on_key(k, layout, &st.app);
+    let action = lock(&inner.engine).on_key(k, layout, &st.app);
     perform(inner, action, proxy, Some(ev))
 }
 
@@ -272,17 +286,26 @@ fn flags_changed(inner: &Arc<Inner>, st: &mut State, proxy: CGEventTapProxy, ev:
     if !fired {
         return;
     }
-    let cmd = inner.hotkeys.lock().unwrap().double_shift();
-    if let Some(cmd) = cmd {
-        command(inner, cmd, proxy);
+    let secure = secure_input();
+    let cmd = lock(&inner.hotkeys).double_shift(secure);
+    match cmd {
+        Some(cmd) => command(inner, cmd, proxy),
+        None if secure => lock(&inner.engine).on_reset(),
+        None => {}
     }
+}
+
+/// A password field (or another secure-input client) has focus.
+fn secure_input() -> bool {
+    // SAFETY: plain query, no arguments.
+    unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
 fn command(inner: &Arc<Inner>, cmd: Command, proxy: CGEventTapProxy) {
     match cmd {
         Command::ConvertLast => {
             if let Some(layout) = inner.layout() {
-                let a = inner.engine.lock().unwrap().on_convert_last(layout);
+                let a = lock(&inner.engine).on_convert_last(layout);
                 perform(inner, a, proxy, None);
             }
         }
@@ -340,11 +363,22 @@ fn perform(
 /// Convert selection / transliterate / toggle case on a worker thread (AX and ⌘C are slow).
 /// A hotkey pressed while one is running is ignored.
 fn selection_command(inner: &Arc<Inner>, cmd: Command) {
+    /// Ends the selection command on every path (panic, failed spawn included).
+    struct Selecting(Arc<Inner>);
+    impl Drop for Selecting {
+        fn drop(&mut self) {
+            lock(&self.0.engine).on_reset();
+            self.0.selecting.store(false, Relaxed);
+        }
+    }
     if inner.selecting.swap(true, Relaxed) {
         return;
     }
-    let inner = inner.clone();
-    thread::spawn(move || {
+    let guard = Selecting(inner.clone());
+    // A failed spawn drops the closure, and the guard with it.
+    let _ = thread::Builder::new().spawn(move || {
+        let guard = guard;
+        let inner = &guard.0;
         let mut lang = None;
         selection::replace(
             |t| match cmd {
@@ -361,7 +395,5 @@ fn selection_command(inner: &Arc<Inner>, cmd: Command) {
         if let Some(l) = lang {
             inner.switch_layout(l);
         }
-        inner.engine.lock().unwrap().on_reset();
-        inner.selecting.store(false, Relaxed);
     });
 }

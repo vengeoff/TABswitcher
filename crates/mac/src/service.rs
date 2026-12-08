@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tabswitcher_core::detect::{Detector, Evidence};
@@ -20,6 +20,22 @@ use tabswitcher_core::store::{Data, Store};
 
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 const NO_LAYOUT: u8 = 2;
+
+unsafe extern "C" {
+    fn pthread_main_np() -> i32;
+}
+
+/// True on the process's main thread.
+pub(crate) fn on_main_thread() -> bool {
+    // SAFETY: plain libc query, no arguments.
+    unsafe { pthread_main_np() != 0 }
+}
+
+/// Locks ignoring poison: a panic caught in the tap callback must not turn every later
+/// keystroke into another panic.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -41,6 +57,8 @@ pub enum ServiceError {
     Store(std::io::Error),
     /// The event tap could not be created: Accessibility / Input Monitoring not granted.
     Tap,
+    /// `Service::start` was called off the main thread.
+    NotMainThread,
 }
 
 impl std::fmt::Display for ServiceError {
@@ -52,13 +70,17 @@ impl std::fmt::Display for ServiceError {
                 "cannot create the event tap: allow TABswitcher in System Settings > \
                  Privacy & Security > Accessibility and Input Monitoring",
             ),
+            ServiceError::NotMainThread => f.write_str(
+                "Service::start must be called on the main thread \
+                 (keyboard layout APIs are main-thread only)",
+            ),
         }
     }
 }
 
 impl std::error::Error for ServiceError {}
 
-/// Called on the tap thread or the main thread; must return quickly.
+/// Called on the tap thread or the main thread; must return quickly. See `Service::set_listener`.
 pub type Listener = Box<dyn Fn(Event) + Send + Sync>;
 
 /// The engine's view of the shared user data, locked per call.
@@ -66,7 +88,7 @@ struct SharedUser(Arc<Mutex<UserData>>);
 
 impl SharedUser {
     fn get(&self) -> MutexGuard<'_, UserData> {
-        self.0.lock().unwrap()
+        lock(&self.0)
     }
 }
 
@@ -160,19 +182,19 @@ impl Inner {
     }
 
     pub fn emit(&self, e: Event) {
-        if let Some(f) = &*self.listener.read().unwrap() {
+        if let Some(f) = &*self.listener.read().unwrap_or_else(PoisonError::into_inner) {
             f(e);
         }
     }
 
     fn update(&self, f: impl FnOnce(&mut Settings)) {
-        let mut s = self.settings.lock().unwrap();
+        let mut s = lock(&self.settings);
         let was = s.enabled;
         f(&mut s);
-        *self.hotkeys.lock().unwrap() = Hotkeys::from_settings(&s);
+        *lock(&self.hotkeys) = Hotkeys::from_settings(&s);
         self.delay_us.store(s.key_delay_us, Relaxed);
-        self.engine.lock().unwrap().set_settings(s.clone());
-        self.user.lock().unwrap().set_learning(s.learning);
+        lock(&self.engine).set_settings(s.clone());
+        lock(&self.user).set_learning(s.learning);
         let now = s.enabled;
         drop(s);
         if was != now {
@@ -189,9 +211,9 @@ impl Inner {
 
     /// Writes everything if `force` or the user data changed (or the last write failed).
     fn save(&self, force: bool) -> std::io::Result<()> {
-        let store = self.store.lock().unwrap();
+        let store = lock(&self.store);
         let mut d = Data {
-            settings: self.settings.lock().unwrap().clone(),
+            settings: lock(&self.settings).clone(),
             exceptions: Vec::new(),
             autoreplace: Vec::new(),
             learned: Vec::new(),
@@ -199,7 +221,7 @@ impl Inner {
             warnings: Vec::new(),
         };
         {
-            let mut u = self.user.lock().unwrap();
+            let mut u = lock(&self.user);
             let dirty = u.take_dirty() | self.save_failed.swap(false, Relaxed);
             if !dirty && !force {
                 return Ok(());
@@ -230,8 +252,12 @@ impl Service {
     /// Loads user data from `store_dir`, builds the key map from the enabled EN/RU layouts and
     /// starts the event tap on its own thread. Call it on the main thread (it uses TIS, which
     /// must stay on one thread), and keep the main run loop running: layout switches and
-    /// layout-change notifications are handled there.
+    /// layout-change notifications are handled there. Off the main thread it returns
+    /// `ServiceError::NotMainThread`.
     pub fn start(store_dir: PathBuf) -> Result<Service, ServiceError> {
+        if !on_main_thread() {
+            return Err(ServiceError::NotMainThread);
+        }
         let sources = Sources::find().map_err(ServiceError::Layout)?;
         let (km_engine, keymap) = (
             sources.keymap().map_err(ServiceError::Layout)?,
@@ -283,14 +309,17 @@ impl Service {
         })
     }
 
-    /// Stops the tap and the saver, then saves. Idempotent.
+    /// Stops the tap and the saver, then saves. Idempotent; also run on drop.
+    /// Call it (and drop the service) on the main thread, like `start`. From another thread it
+    /// is still safe: the layout-notification observer's reference to the shared state is
+    /// released on the main queue, so it frees only once the main run loop runs again.
     pub fn stop(&self) -> std::io::Result<()> {
         if let Some(Threads {
             run_loop,
             tap,
             stop_saver,
             saver,
-        }) = self.threads.lock().unwrap().take()
+        }) = lock(&self.threads).take()
         {
             // Repeated: a stop sent before the loop starts running is lost.
             while !tap.is_finished() {
@@ -301,12 +330,12 @@ impl Service {
             drop(stop_saver);
             let _ = saver.join();
         }
-        self.inner.engine.lock().unwrap().on_reset();
+        lock(&self.inner.engine).on_reset();
         self.inner.save(false)
     }
 
     pub fn settings(&self) -> Settings {
-        self.inner.settings.lock().unwrap().clone()
+        lock(&self.inner.settings).clone()
     }
 
     /// Applies `s` to the engine and hotkeys and writes it to disk.
@@ -324,8 +353,17 @@ impl Service {
         self.inner.save(true)
     }
 
+    /// Sets the event listener. It is invoked inside the event-tap callback on the tap thread
+    /// (`Switched`, `Paused`, `Layout` after our own switch) or on the main thread (`Layout`
+    /// from the system notification). It must return quickly, must not block on the main
+    /// thread (no `DispatchQueue.main.sync`: the tap would stall all keyboard input) and must
+    /// not call `set_listener` (deadlock on the listener lock).
     pub fn set_listener(&self, f: Listener) {
-        *self.inner.listener.write().unwrap() = Some(f);
+        *self
+            .inner
+            .listener
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(f);
     }
 }
 
@@ -339,22 +377,11 @@ impl Drop for Service {
 mod tests {
     use super::*;
 
-    /// Live system: needs the permissions and both layouts. The tap is live for a moment.
     #[test]
-    #[ignore]
-    fn service_starts_and_stops() {
-        let dir = std::env::temp_dir().join(format!("tabswitcher-svc-{}", std::process::id()));
-        let svc = Service::start(dir.clone()).unwrap();
-        println!("layout: {:?}", svc.inner.layout());
-        assert!(svc.inner.layout().is_some());
-        thread::sleep(Duration::from_millis(300));
-        let mut s = svc.settings();
-        s.sound = true;
-        svc.set_settings(s).unwrap();
-        svc.stop().unwrap();
-        svc.stop().unwrap();
-        let saved = Store::new(dir.clone()).load().unwrap();
-        assert!(saved.settings.sound);
-        std::fs::remove_dir_all(dir).unwrap();
+    fn start_refuses_off_main_thread() {
+        let r = thread::spawn(|| Service::start(std::env::temp_dir()).err())
+            .join()
+            .unwrap();
+        assert!(matches!(r, Some(ServiceError::NotMainThread)), "{r:?}");
     }
 }

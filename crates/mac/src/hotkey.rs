@@ -82,21 +82,22 @@ impl Hotkeys {
         }
     }
 
-    /// The first command bound to `h`; while paused only Pause works.
-    fn find(&self, h: Hotkey) -> Option<Command> {
+    /// The first command bound to `h`; while paused or under secure input (a password field
+    /// has focus) only Pause works.
+    fn find(&self, h: Hotkey, secure: bool) -> Option<Command> {
         COMMANDS
             .into_iter()
             .zip(self.keys)
-            .find(|&(c, k)| k == Some(h) && (self.enabled || c == Command::Pause))
+            .find(|&(c, k)| k == Some(h) && (self.enabled && !secure || c == Command::Pause))
             .map(|(c, _)| c)
     }
 
-    pub fn combo(&self, mods: u8, keycode: u16) -> Option<Command> {
-        self.find(Hotkey::Combo { mods, keycode })
+    pub fn combo(&self, mods: u8, keycode: u16, secure: bool) -> Option<Command> {
+        self.find(Hotkey::Combo { mods, keycode }, secure)
     }
 
-    pub fn double_shift(&self) -> Option<Command> {
-        self.find(Hotkey::DoubleShift)
+    pub fn double_shift(&self, secure: bool) -> Option<Command> {
+        self.find(Hotkey::DoubleShift, secure)
     }
 }
 
@@ -187,21 +188,28 @@ mod tests {
     fn matching_and_pause_only_while_disabled() {
         let mut s = Settings::default();
         let h = Hotkeys::from_settings(&s);
-        assert_eq!(h.double_shift(), Some(Command::ConvertLast));
-        assert_eq!(h.combo(OPT | SHIFT, 49), Some(Command::ConvertSelection));
-        assert_eq!(h.combo(CTRL | OPT, 17), Some(Command::Transliterate));
-        assert_eq!(h.combo(CTRL | OPT, 8), Some(Command::ToggleCase));
-        assert_eq!(h.combo(CTRL | OPT, 35), Some(Command::Pause));
-        assert_eq!(h.combo(OPT, 49), None);
-        assert_eq!(h.combo(OPT | SHIFT | CMD, 49), None);
+        assert_eq!(h.double_shift(false), Some(Command::ConvertLast));
+        assert_eq!(
+            h.combo(OPT | SHIFT, 49, false),
+            Some(Command::ConvertSelection)
+        );
+        assert_eq!(h.combo(CTRL | OPT, 17, false), Some(Command::Transliterate));
+        assert_eq!(h.combo(CTRL | OPT, 8, false), Some(Command::ToggleCase));
+        assert_eq!(h.combo(CTRL | OPT, 35, false), Some(Command::Pause));
+        assert_eq!(h.combo(OPT, 49, false), None);
+        assert_eq!(h.combo(OPT | SHIFT | CMD, 49, false), None);
+        // Secure input: only Pause.
+        assert_eq!(h.double_shift(true), None);
+        assert_eq!(h.combo(OPT | SHIFT, 49, true), None);
+        assert_eq!(h.combo(CTRL | OPT, 35, true), Some(Command::Pause));
         s.enabled = false;
         let h = Hotkeys::from_settings(&s);
-        assert_eq!(h.double_shift(), None);
-        assert_eq!(h.combo(OPT | SHIFT, 49), None);
-        assert_eq!(h.combo(CTRL | OPT, 35), Some(Command::Pause));
+        assert_eq!(h.double_shift(false), None);
+        assert_eq!(h.combo(OPT | SHIFT, 49, false), None);
+        assert_eq!(h.combo(CTRL | OPT, 35, false), Some(Command::Pause));
         s.hotkey_convert_last = String::new();
         s.enabled = true;
-        assert_eq!(Hotkeys::from_settings(&s).double_shift(), None);
+        assert_eq!(Hotkeys::from_settings(&s).double_shift(false), None);
     }
 
     /// Feeds (down, t) pairs; returns the times at which a double tap fired.

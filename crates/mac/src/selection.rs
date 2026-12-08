@@ -59,14 +59,14 @@ fn save(pb: &NSPasteboard) -> Saved {
         .collect()
 }
 
-fn restore(pb: &NSPasteboard, saved: Saved) {
+fn restore(pb: &NSPasteboard, saved: &Saved) {
     pb.clearContents();
     let items: Vec<_> = saved
-        .into_iter()
+        .iter()
         .map(|types| {
             let item = NSPasteboardItem::new();
             for (t, d) in types {
-                item.setData_forType(&d, &t);
+                item.setData_forType(d, t);
             }
             ProtocolObject::from_retained(item)
         })
@@ -74,6 +74,41 @@ fn restore(pb: &NSPasteboard, saved: Saved) {
     if !items.is_empty() {
         pb.writeObjects(&NSArray::from_retained_slice(&items));
     }
+}
+
+/// Puts the saved pasteboard back on drop (panics included), but only if something was
+/// written to it since `count`: an unchanged pasteboard is left alone.
+struct Restore<'a> {
+    pb: &'a NSPasteboard,
+    saved: Saved,
+    count: isize,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        if self.pb.changeCount() != self.count {
+            restore(self.pb, &self.saved);
+        }
+    }
+}
+
+/// Polls `moved` every `tick`, at most `total` times. True when it turned true within the first
+/// `answer` polls; a later change only ends the polling (too late to use, but the caller's
+/// `Restore` still sees it).
+fn copied(mut moved: impl FnMut() -> bool, answer: u32, total: u32, tick: Duration) -> bool {
+    (0..total)
+        .find(|_| {
+            sleep(tick);
+            moved()
+        })
+        .is_some_and(|i| i < answer)
+}
+
+/// Worth replacing: non-empty, and when it came from ⌘C, a single line. Editors (VS Code,
+/// Electron apps) copy the whole line without a selection, and a typed Return may send a chat
+/// message.
+fn usable(text: &str, from_copy: bool) -> bool {
+    !(text.is_empty() || (from_copy && text.contains(['\n', '\r'])))
 }
 
 /// Waits (up to 1 s) until the user lets go of the hotkey's modifiers, so they do not mix
@@ -94,42 +129,82 @@ fn wait_modifiers_released() {
     }
 }
 
-/// Replaces the selection with `f(selected)` by typing it. Without a selection nothing happens.
+/// Replaces the selection with `f(selected)` by typing it. Without a selection nothing happens;
+/// neither when the ⌘C fallback copied several lines. A pasteboard used by the fallback is
+/// restored on every path.
 pub fn replace(f: impl FnOnce(&str) -> String, delay_us: u32) {
     wait_modifiers_released();
     autoreleasepool(|_| {
         let pb = NSPasteboard::generalPasteboard();
-        let mut saved = None;
-        let text = match ax_selected() {
-            Some(t) => t,
+        // Declared after `pb`, so it restores the pasteboard before `pb` goes away.
+        let _restore: Restore;
+        let (text, from_copy) = match ax_selected() {
+            Some(t) => (t, false),
             None => {
-                let s = save(&pb);
-                let n = pb.changeCount();
+                let count = pb.changeCount();
+                _restore = Restore {
+                    pb: &pb,
+                    saved: save(&pb),
+                    count,
+                };
                 inject::post_shortcut(KEY_C, CGEventFlags::CGEventFlagCommand);
-                // shortcut: fixed 500 ms for the app to answer ⌘C; slower apps ignore the hotkey.
-                if !(0..50).any(|_| {
-                    sleep(TICK);
-                    pb.changeCount() != n
-                }) {
+                // shortcut: 500 ms for the app to answer ⌘C; slower apps ignore the hotkey.
+                if !copied(|| pb.changeCount() != count, 50, 200, TICK) {
                     return;
                 }
                 // SAFETY: reading an AppKit constant.
                 let ty = unsafe { NSPasteboardTypeString };
                 let t = pb.stringForType(ty).map(|s| s.to_string());
-                saved = Some(s);
-                t.unwrap_or_default()
+                (t.unwrap_or_default(), true)
             }
         };
-        if !text.is_empty() {
-            let out = f(&text);
-            if out != text {
-                let mut steps = Vec::new();
-                inject::text_steps(&mut steps, &out);
-                inject::post(&steps, None, None, delay_us);
-            }
+        if !usable(&text, from_copy) {
+            return;
         }
-        if let Some(s) = saved {
-            restore(&pb, s);
+        let out = f(&text);
+        if out != text {
+            let mut steps = Vec::new();
+            inject::text_steps(&mut steps, &out);
+            inject::post(&steps, None, None, delay_us);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `copied` with a pasteboard that changes on poll `at` (None: never); returns the result
+    /// and how many polls ran.
+    fn run(at: Option<u32>) -> (bool, u32) {
+        let mut n = 0;
+        let r = copied(
+            || {
+                n += 1;
+                Some(n) == at
+            },
+            5,
+            20,
+            Duration::ZERO,
+        );
+        (r, n)
+    }
+
+    #[test]
+    fn copy_in_time_late_or_never() {
+        assert_eq!(run(Some(1)), (true, 1));
+        assert_eq!(run(Some(5)), (true, 5));
+        // Too late to use, but polling stops at the change (the guard then restores).
+        assert_eq!(run(Some(6)), (false, 6));
+        assert_eq!(run(None), (false, 20));
+    }
+
+    #[test]
+    fn copied_text_must_be_one_line() {
+        assert!(usable("ghbdtn", true));
+        assert!(usable("a\nb", false));
+        assert!(!usable("a\nb", true));
+        assert!(!usable("a\r", true));
+        assert!(!usable("", false));
+    }
 }
