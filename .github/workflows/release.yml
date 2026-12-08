@@ -33,8 +33,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Toolchain versions
-        run: xcodebuild -version && swift --version
+      # Swift 6.3's optimizer crashes on this app with whole-module optimization
+      # (IRGen SmallVector overflow); use the newest Xcode and fall back to per-file
+      # optimization on older compilers.
+      - name: Toolchain
+        run: |
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+          swift --version
+          if swift --version 2>&1 | grep -qE 'Swift version 6\.[0-3]\.'; then
+            echo "SWIFT_MODE=singlefile" >> "$GITHUB_ENV"
+          else
+            echo "SWIFT_MODE=wholemodule" >> "$GITHUB_ENV"
+          fi
 
       # rustup, not Homebrew rust: Homebrew's std is built for the newest macOS only.
       - name: Rust toolchain
@@ -79,6 +91,7 @@ jobs:
             -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             APPCAST_URL="$APPCAST_URL" SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
+            SWIFT_COMPILATION_MODE="$SWIFT_MODE" \
             build
           # Objects built for a newer macOS make the app crash on 14 (wrong toolchain).
           newer=$(otool -l Generated/libtabswitcher.a | awk '$1 == "minos" && $2 + 0 > 14')
