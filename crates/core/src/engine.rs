@@ -320,8 +320,12 @@ impl Engine {
     }
 
     fn boundary(&mut self, here: char, there: char, app: &str) -> Action {
+        // Tab and Return may have moved focus or sent the text: never convert or undo across them.
+        let line_break = matches!(here, '\t' | '\n');
         if self.cur.is_empty() {
-            if !self.prev.is_empty() {
+            if line_break {
+                self.prev.clear();
+            } else if !self.prev.is_empty() {
                 self.tail.push(here);
             }
             return Action::None;
@@ -363,6 +367,10 @@ impl Engine {
         };
         self.tail.push(tail);
         self.pending = learn_form(&w.typed, w.lang).map(|t| (t, w.lang, app.to_string()));
+        if line_break {
+            self.prev.clear();
+            self.undo = None;
+        }
         action
     }
 }
@@ -456,6 +464,7 @@ mod tests {
             let (keycode, shift) = match c {
                 ' ' => (49, false),
                 '\n' => (36, false),
+                '\t' => (48, false),
                 _ => self.km.key_for(from, c).unwrap(),
             };
             KeyInput {
@@ -842,13 +851,22 @@ mod tests {
     }
 
     #[test]
-    fn undo_after_return_restores_newline() {
-        let mut s = Sim::plain();
-        assert_eq!(
-            s.typ("ghbdtn\n", En),
-            with_last(none(7), rep(6, "привет", Some(Ru), true))
-        );
-        assert_eq!(s.convert(), rep(7, "ghbdtn\n", Some(En), false));
+    fn no_undo_across_return_or_tab() {
+        for b in ["\n", "\t"] {
+            let mut s = Sim::plain();
+            assert_eq!(
+                s.typ(&format!("ghbdtn{b}"), En),
+                with_last(none(7), rep(6, "привет", Some(Ru), true))
+            );
+            assert_eq!(s.convert(), Action::None);
+            assert!(s.calls().is_empty());
+            // A word kept before the break is not converted either; it is still accepted.
+            let mut s = Sim::plain();
+            s.typ(&format!("hello {b}"), En);
+            assert_eq!(s.convert(), Action::None);
+            s.e.on_reset();
+            assert_eq!(s.calls(), [format!("accepted:hello:En:{APP}")]);
+        }
     }
 
     #[test]
