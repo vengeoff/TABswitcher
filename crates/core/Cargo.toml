@@ -2,7 +2,8 @@
 name = "tabswitcher-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Code MIT; the embedded word models (assets/models) are CC BY-SA 4.0.
+license = "MIT AND CC-BY-SA-4.0"
 
 [lib]
 name = "tabswitcher_core"

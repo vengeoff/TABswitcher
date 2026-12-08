@@ -15,9 +15,9 @@ path = "uniffi-bindgen.rs"
 required-features = ["cli"]
 
 [features]
-# Bindgen CLI only; the shipping library never depends on it.
 # Record real event-tap callback durations; printed on stop (see docs/perf.md).
 perf = []
+# Bindgen CLI only; the shipping library never depends on it.
 cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]

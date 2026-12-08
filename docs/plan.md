@@ -283,7 +283,7 @@ Files: `app/project.yml` (XcodeGen), `app/TABswitcher/{TABswitcherApp.swift, App
 ### Task 11: Performance verification
 
 - Add `os_signpost`-free timing: in `crates/mac` behind `cfg(feature = "perf")`, measure callback duration, keep a 1024-sample ring buffer, print p50/p99 on `stop()`.
-- Measure with the Release app: idle RSS (`footprint -p <pid>` / `ps -o rss`) after 1 min idle, CPU idle (`ps -o %cpu` over 60 s), callback p99 while typing 2 000 chars (use `examples/tap.rs --perf` with synthetic typing via a helper that posts untagged events).
+- Measure with Release builds: idle memory as `phys_footprint` (`footprint -p <pid>`; `ps -o rss` reported for reference) after 1 min idle against the ≤ 30 MB target, CPU idle (`ps -o %cpu` over 60 s), and callback-logic p99 over ~2 000 keys with an in-process benchmark (`cargo test --release -p tabswitcher-mac bench -- --ignored --nocapture`). No synthetic typing into other apps: the real-tap p99 comes from the `perf` ring buffer during a human typing session.
 - Write `docs/perf.md` with the numbers vs Global Constraints; fix any violation (e.g. lazy-load detector, avoid allocations in the callback).
 - Commit `perf: measure and document resource usage`.
 
