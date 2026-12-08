@@ -1,0 +1,10 @@
+// Default: ad-hoc signing, so a clean clone builds without an Apple account.
+// macOS ties privacy permissions (Input Monitoring, Accessibility) to the code signature;
+// ad-hoc signatures change on every rebuild, so permissions get lost between builds.
+// For a stable signature put your own identity in the git-ignored Local.xcconfig, e.g.:
+//   CODE_SIGN_IDENTITY = <SHA-1 from `security find-identity -v -p codesigning`>
+//   DEVELOPMENT_TEAM = <your team id>
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+
+#include? "Local.xcconfig"

@@ -48,14 +48,15 @@ targets:
       - sdk: libobjc.tbd
       - sdk: libiconv.tbd
       - package: Sparkle
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.tabswitcher.TABswitcher
         PRODUCT_NAME: TABswitcher
         INFOPLIST_FILE: TABswitcher/Info.plist
         CODE_SIGN_ENTITLEMENTS: TABswitcher/TABswitcher.entitlements
-        CODE_SIGN_STYLE: Manual
-        CODE_SIGN_IDENTITY: "-"
         # Off for ad-hoc builds: with it, library validation refuses the ad-hoc signed
         # Sparkle.framework ("different Team IDs"). release.yml adds `--options runtime`
         # when it signs with Developer ID.

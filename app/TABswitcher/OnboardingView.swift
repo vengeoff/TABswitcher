@@ -20,8 +20,8 @@ struct OnboardingView: View {
 
             if model.permitted, let error = model.startError {
                 ErrorText(error)
-                Text("Окно закроется само, когда TABswitcher сможет запуститься.")
-                    .foregroundStyle(.secondary)
+                // macOS often lets a running process create the event tap only after a relaunch.
+                Button("Перезапустить TABswitcher", action: relaunch)
             } else {
                 Text("Включите TABswitcher в обоих списках. Окно закроется само, когда всё будет готово.")
                     .foregroundStyle(.secondary)
@@ -45,6 +45,14 @@ struct OnboardingView: View {
         }
     }
 
+    private func relaunch() {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            if error == nil { DispatchQueue.main.async { NSApp.terminate(nil) } }
+        }
+    }
+
     private func step(_ title: String, _ detail: String, granted: Bool, pane: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: granted ? "checkmark.circle.fill" : "circle")
@@ -63,6 +71,10 @@ struct OnboardingView: View {
                         NSWorkspace.shared.open(URL(string: url)!)
                     }
                     .padding(.top, 4)
+                    Text("Переключатель уже включён, а статус не меняется? Удалите TABswitcher из списка кнопкой «−» и включите снова: после обновления или пересборки macOS считает приложение новым.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

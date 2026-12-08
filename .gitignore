@@ -6,3 +6,4 @@ app/Generated/
 *.xcodeproj/xcuserdata
 app/TABswitcher.xcodeproj/
 /dist/
+app/Config/Local.xcconfig
