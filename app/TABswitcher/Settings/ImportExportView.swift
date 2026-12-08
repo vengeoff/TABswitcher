@@ -43,6 +43,7 @@ struct ImportExportView: View {
     @State private var pending: (kind: DataKind, mode: ImportMode)?
     @State private var picking = false
     @State private var replace: Replace?
+    @State private var confirming = false
     @State private var result: (kind: DataKind, report: ImportReport)?
     @State private var saved: String?
     @State private var error: String?
@@ -72,14 +73,18 @@ struct ImportExportView: View {
                 error = "Не удалось открыть файл: \(e.localizedDescription)"
             case .success(let url) where pending.mode == .replace:
                 // Next runloop turn: the dialog is not shown while the open panel is still closing.
-                Task { replace = Replace(kind: pending.kind, url: url) }
+                Task {
+                    replace = Replace(kind: pending.kind, url: url)
+                    confirming = true
+                }
             case .success(let url):
                 run(pending.kind, .merge, url)
             }
         }
         .confirmationDialog(
             "Заменить список «\(replace?.kind.title ?? "")»?",
-            isPresented: Binding(get: { replace != nil }, set: { if !$0 { replace = nil } }),
+            // A plain @State flag: Binding(get:set:) over Bool crashes the Swift 6.3 compiler.
+            isPresented: $confirming,
             presenting: replace
         ) { r in
             Button("Заменить", role: .destructive) { run(r.kind, .replace, r.url) }

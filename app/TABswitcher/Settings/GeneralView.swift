@@ -4,6 +4,7 @@ import SwiftUI
 struct GeneralView: View {
     @Environment(AppModel.self) private var model
     @State private var login = SMAppService.mainApp.status
+    @State private var loginOn = false
     @State private var loginError: String?
 
     var body: some View {
@@ -25,10 +26,11 @@ struct GeneralView: View {
             }
 
             Section("Запуск") {
-                Toggle("Открывать при входе в систему", isOn: Binding(
-                    get: { login == .enabled || login == .requiresApproval },
-                    set: setLogin
-                ))
+                // A plain @State flag: Binding(get:set:) over Bool crashes the Swift 6.3 compiler.
+                Toggle("Открывать при входе в систему", isOn: $loginOn)
+                    .onChange(of: loginOn) { _, on in
+                        if on != isOn(login) { setLogin(on) }
+                    }
                 if login == .requiresApproval {
                     HStack {
                         Text("Подтвердите в Системных настройках > Основные > Объекты входа.")
@@ -53,10 +55,19 @@ struct GeneralView: View {
         }
         .formStyle(.grouped)
         // The user may approve or remove the login item in System Settings meanwhile.
-        .onAppear { login = SMAppService.mainApp.status }
+        .onAppear(perform: refreshLogin)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            login = SMAppService.mainApp.status
+            refreshLogin()
         }
+    }
+
+    private func isOn(_ status: SMAppService.Status) -> Bool {
+        status == .enabled || status == .requiresApproval
+    }
+
+    private func refreshLogin() {
+        login = SMAppService.mainApp.status
+        loginOn = isOn(login)
     }
 
     private func setLogin(_ on: Bool) {
@@ -66,6 +77,6 @@ struct GeneralView: View {
         } catch {
             loginError = "Не удалось изменить автозапуск: \(error.localizedDescription)"
         }
-        login = SMAppService.mainApp.status
+        refreshLogin()
     }
 }
