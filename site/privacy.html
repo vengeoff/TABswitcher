@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Политика конфиденциальности TABswitcher</title>
+<meta name="description" content="Какие данные TABswitcher хранит на вашем Mac и что отправляет в сеть: нажатия клавиш не записываются и не отправляются, сеть нужна только для проверки обновлений.">
+<link rel="canonical" href="https://__OWNER__.github.io/__REPO__/privacy.html">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/icon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:site_name" content="TABswitcher">
+<meta property="og:title" content="Политика конфиденциальности TABswitcher">
+<meta property="og:description" content="Нажатия клавиш не записываются и не отправляются. Сеть нужна только для проверки обновлений.">
+<meta property="og:url" content="https://__OWNER__.github.io/__REPO__/privacy.html">
+<meta property="og:image" content="https://__OWNER__.github.io/__REPO__/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Перейти к содержанию</a>
+
+<header class="top">
+  <a class="brand" href="./" aria-label="TABswitcher, на главную">
+    <img src="assets/icon.svg" width="28" height="28" alt="">
+    <span>TABswitcher</span>
+  </a>
+  <nav aria-label="Разделы">
+    <a href="./#install">Установка</a>
+    <a href="./#faq">Вопросы</a>
+    <a href="https://github.com/__OWNER__/__REPO__">GitHub</a>
+  </nav>
+</header>
+
+<main id="main" class="doc">
+  <h1>Политика конфиденциальности</h1>
+  <p class="updated">Действует с 8 декабря 2026 года.</p>
+
+  <p>TABswitcher не собирает данные о вас. У программы нет аккаунтов, аналитики, телеметрии и отчётов о сбоях. Ниже описано всё, что она хранит и что передаёт.</p>
+
+  <h2>Нажатия клавиш</h2>
+  <p>Чтобы заметить слово в неправильной раскладке, программа видит нажатия клавиш (разрешение «Мониторинг ввода»). Нажатия не записываются ни в файлы, ни в журналы и никуда не отправляются. В памяти держится только текущее слово и короткий список последних исправлений для меню; при выходе из программы он не сохраняется. В полях ввода паролей программа встаёт на паузу.</p>
+
+  <h2>Что хранится на вашем Mac</h2>
+  <p>Все файлы лежат в папке <code>~/Library/Application&nbsp;Support/TABswitcher/</code> и не покидают компьютер:</p>
+  <ul>
+    <li><code>settings.toml</code>: настройки;</li>
+    <li><code>exceptions.txt</code> и <code>autoreplace.csv</code>: ваши исключения и автозамены;</li>
+    <li><code>learned.csv</code>: выученные слова со счётчиком, только если обучение включено;</li>
+    <li><code>app_prior.csv</code>: идентификаторы приложений и сколько слов в них набрано по-русски и по-английски, только если обучение включено. Так программа учитывает, что в Терминале чаще пишут по-английски.</li>
+  </ul>
+  <p>Выученные слова можно посмотреть, выгрузить и удалить на вкладке «Обучение», а обучение выключить там же. Чтобы удалить всё, сотрите эту папку.</p>
+
+  <h2>Сеть</h2>
+  <p>Ядро программы не обращается к сети. Единственное сетевое действие: проверка обновлений через <a href="https://sparkle-project.org">Sparkle</a> в релизных сборках с GitHub:</p>
+  <ul>
+    <li>На втором запуске программа спрашивает, проверять ли обновления автоматически. Проверку можно выключить и запускать вручную из меню («Проверить обновления…»).</li>
+    <li>При проверке Sparkle скачивает файл <code>appcast.xml</code> с сайта проекта на GitHub Pages. В запросе уходит то, что отправляет Sparkle: название и версия программы в заголовке User-Agent, который система может дополнить версией macOS. Как при любом обращении к сайту, сервер видит ваш IP-адрес. Анонимную статистику о системе Sparkle по умолчанию не отправляет, и в TABswitcher она не включена.</li>
+    <li>Если вы согласились на обновление, DMG скачивается с GitHub Releases.</li>
+  </ul>
+  <p>Сборки, собранные из исходного кода, не содержат Sparkle и не обращаются к сети совсем.</p>
+
+  <h2>Этот сайт</h2>
+  <p>Сайт статический и размещён на GitHub Pages. На нём нет счётчиков, cookie, внешних шрифтов и скриптов. GitHub может записывать технические журналы посещений (например, IP-адрес) по своим правилам: <a href="https://docs.github.com/ru/site-policy/privacy-policies/github-general-privacy-statement">заявление о конфиденциальности GitHub</a>.</p>
+
+  <h2>Вопросы</h2>
+  <p>Исходный код открыт, всё сказанное можно проверить. Вопросы и сообщения об ошибках оставляйте в <a href="https://github.com/__OWNER__/__REPO__/issues">issues на GitHub</a>.</p>
+</main>
+
+<footer class="foot">
+  <p class="foot-links">
+    <a href="./">Главная</a>
+    <a href="https://github.com/__OWNER__/__REPO__">GitHub</a>
+    <a href="https://github.com/__OWNER__/__REPO__/blob/main/LICENSE">Лицензия MIT</a>
+  </p>
+</footer>
+</body>
+</html>

@@ -206,7 +206,12 @@ jobs:
         id: pages
         run: |
           mkdir -p pages
-          if [ -d site ]; then cp -R site/. pages/; fi
+          if [ -d site ]; then
+            cp -R site/. pages/
+            # The site's links use placeholders; the runner is macOS, hence BSD `sed -i ''`.
+            find pages -type f \( -name '*.html' -o -name '*.txt' -o -name '*.xml' \) -exec \
+              sed -i '' -e "s/__OWNER__/$OWNER/g" -e "s/__REPO__/$REPO_NAME/g" {} +
+          fi
           if [ -n "$(ls -A pages)" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
