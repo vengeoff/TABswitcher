@@ -33,9 +33,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # Swift 6.3's optimizer crashes on this app with whole-module optimization
-      # (IRGen SmallVector overflow); use the newest Xcode and fall back to per-file
-      # optimization on older compilers.
+      # Swift 6.3 crashes in IRGen on an @isolated(any) (Bool) -> () thunk when optimizing.
+      # shortcut: build the SwiftUI shell with -Onone on Swift < 6.4 (UI only; the Rust core
+      # stays optimized); drop this once the runner ships Swift 6.4+.
       - name: Toolchain
         run: |
           ls -d /Applications/Xcode*.app
@@ -43,9 +43,9 @@ jobs:
           xcodebuild -version
           swift --version
           if swift --version 2>&1 | grep -qE 'Swift version 6\.[0-3]\.'; then
-            echo "SWIFT_MODE=singlefile" >> "$GITHUB_ENV"
+            echo "SWIFT_OPT=-Onone" >> "$GITHUB_ENV"
           else
-            echo "SWIFT_MODE=wholemodule" >> "$GITHUB_ENV"
+            echo "SWIFT_OPT=-O" >> "$GITHUB_ENV"
           fi
 
       # rustup, not Homebrew rust: Homebrew's std is built for the newest macOS only.
@@ -91,7 +91,7 @@ jobs:
             -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             APPCAST_URL="$APPCAST_URL" SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
-            SWIFT_COMPILATION_MODE="$SWIFT_MODE" \
+            SWIFT_OPTIMIZATION_LEVEL="$SWIFT_OPT" \
             build
           # Objects built for a newer macOS make the app crash on 14 (wrong toolchain).
           newer=$(otool -l Generated/libtabswitcher.a | awk '$1 == "minos" && $2 + 0 > 14')
