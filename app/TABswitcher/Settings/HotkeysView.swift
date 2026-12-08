@@ -58,7 +58,6 @@ struct HotkeysView: View {
 
     private func record(_ key: WritableKeyPath<FfiSettings, String>) {
         stop()
-        hint = nil
         recording = key
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             MainActor.assumeIsolated {
@@ -79,6 +78,7 @@ struct HotkeysView: View {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         recording = nil
+        hint = nil
     }
 
     private func assign(_ value: String, to key: WritableKeyPath<FfiSettings, String>) {

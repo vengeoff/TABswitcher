@@ -101,6 +101,7 @@ final class AppModel {
         if recent.count > 5 { recent.removeLast() }
         layout = lang
         if hud { hudPanel.show(word: to, lang: lang) }
+        if settings.sound { NSSound(named: "Tink")?.play() }
     }
 
     fileprivate func didChangeLayout(_ lang: FfiLang) { layout = lang }
