@@ -99,8 +99,13 @@ fn run(inner: Arc<Inner>, ready: mpsc::Sender<CFRunLoop>) {
         ],
         // A panic must not unwind into CoreGraphics (abort): pass the event through instead.
         move |proxy, ty, ev| {
-            catch_unwind(AssertUnwindSafe(|| callback(&i, &st, &p, proxy, ty, ev)))
-                .unwrap_or(CallbackResult::Keep)
+            #[cfg(feature = "perf")]
+            let t = Instant::now();
+            let r = catch_unwind(AssertUnwindSafe(|| callback(&i, &st, &p, proxy, ty, ev)))
+                .unwrap_or(CallbackResult::Keep);
+            #[cfg(feature = "perf")]
+            perf::record(t.elapsed());
+            r
         },
     ) else {
         return;
@@ -135,6 +140,8 @@ fn run(inner: Arc<Inner>, ready: mpsc::Sender<CFRunLoop>) {
     if ready.send(rl).is_ok() {
         CFRunLoop::run_current();
     }
+    #[cfg(feature = "perf")]
+    perf::report();
     // SAFETY: same center and observer as registered above.
     unsafe { CFNotificationCenterRemoveEveryObserver(center, observer) };
     // Release on the main queue: a callback already running there (when `stop` is called off
@@ -396,4 +403,39 @@ fn selection_command(inner: &Arc<Inner>, cmd: Command) {
             inner.switch_layout(l);
         }
     });
+}
+
+/// `--features perf`: callback durations in a fixed ring (no allocation in the callback),
+/// summarized when the tap thread ends (`Service::stop`).
+#[cfg(feature = "perf")]
+mod perf {
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+    use std::time::Duration;
+
+    const N: usize = 1024;
+    static NS: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn record(d: Duration) {
+        let i = COUNT.fetch_add(1, Relaxed);
+        NS[i % N].store(d.as_nanos().min(u32::MAX as u128) as u32, Relaxed);
+    }
+
+    pub fn report() {
+        let total = COUNT.load(Relaxed);
+        let mut v: Vec<u32> = NS[..total.min(N)].iter().map(|a| a.load(Relaxed)).collect();
+        if v.is_empty() {
+            eprintln!("tap callback: no events");
+            return;
+        }
+        v.sort_unstable();
+        let p = |q: f64| f64::from(v[((v.len() - 1) as f64 * q) as usize]) / 1000.0;
+        eprintln!(
+            "tap callback: {total} calls, last {} samples: p50={:.1}us p99={:.1}us max={:.1}us",
+            v.len(),
+            p(0.5),
+            p(0.99),
+            f64::from(v[v.len() - 1]) / 1000.0
+        );
+    }
 }

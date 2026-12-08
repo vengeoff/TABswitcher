@@ -397,3 +397,83 @@ mod tests {
         assert!(matches!(r, Some(ServiceError::NotMainThread)), "{r:?}");
     }
 }
+
+/// Callback-logic latency without the OS: `cargo test --release -p tabswitcher-mac bench -- --ignored --nocapture`.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::inject;
+    use std::time::Instant;
+    use tabswitcher_core::engine::{Action, KeyInput};
+
+    const RU: &str = "привет как дела сегодня хорошая погода давайте встретимся завтра в офисе обсудим проект \
+        отправь мне файл пожалуйста спасибо большое увидимся позже что нового сделаем быстро";
+    const EN: &str = "hello how are you today the weather is nice let us meet tomorrow at the office \
+        and discuss the project please send me the file thank you very much see you later";
+
+    #[test]
+    #[ignore]
+    fn callback_latency() {
+        let dir = std::env::temp_dir().join(format!("tabs-bench-{}", std::process::id()));
+        let data = Store::new(dir.clone()).load().unwrap();
+        let user = Arc::new(Mutex::new(UserData::from_data(&data)));
+        let km = KeyMap::us_russian();
+        let engine = Mutex::new(Engine::new(
+            KeyMap::us_russian(),
+            Detector::embedded(),
+            data.settings.clone(),
+            Box::new(SharedUser(user)),
+        ));
+        let mut ns: Vec<u64> = Vec::new();
+        let (mut layout, mut replaces) = (Lang::En, 0);
+        for round in 0..6 {
+            for (words, lang) in [(RU, Lang::Ru), (EN, Lang::En)] {
+                for w in words.split(' ') {
+                    // Rounds 0-2: right layout; 3-5: the other one (the engine must switch).
+                    layout = if round < 3 { lang } else { lang.other() };
+                    for c in w.chars().chain([' ']) {
+                        let (keycode, shift) = if c == ' ' {
+                            (49, false)
+                        } else {
+                            km.key_for(lang, c).unwrap()
+                        };
+                        let k = KeyInput {
+                            keycode,
+                            shift,
+                            ..KeyInput::default()
+                        };
+                        let t = Instant::now();
+                        // Mirrors tap::key_down: lock, on_key, and plan on a replacement.
+                        let a = engine.lock().unwrap().on_key(k, layout, "bench");
+                        if let Action::Replace {
+                            delete,
+                            insert,
+                            switch_to,
+                            repost,
+                        } = &a
+                        {
+                            let l = switch_to.unwrap_or(layout);
+                            let trig = repost.then_some((keycode, shift, false));
+                            std::hint::black_box(inject::plan(*delete, insert, trig, l, &km));
+                            replaces += 1;
+                            layout = l;
+                        }
+                        ns.push(t.elapsed().as_nanos() as u64);
+                    }
+                }
+            }
+        }
+        let _ = (layout, std::fs::remove_dir_all(dir));
+        ns.sort_unstable();
+        let p = |q: f64| ns[((ns.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
+        println!(
+            "keys={} replacements={} p50={:.1}us p99={:.1}us max={:.1}us",
+            ns.len(),
+            replaces,
+            p(0.5),
+            p(0.99),
+            *ns.last().unwrap() as f64 / 1000.0
+        );
+        assert!(p(0.99) < 1000.0, "p99 over 1 ms");
+    }
+}

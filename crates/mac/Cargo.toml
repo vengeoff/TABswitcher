@@ -16,6 +16,8 @@ required-features = ["cli"]
 
 [features]
 # Bindgen CLI only; the shipping library never depends on it.
+# Record real event-tap callback durations; printed on stop (see docs/perf.md).
+perf = []
 cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
