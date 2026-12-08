@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Rust library for Apple Silicon and generates the Swift bindings.
 #
-# Output in app/Generated/ (recreated on every run):
+# Output in app/Generated/ (a file is rewritten only when its content changed, so
+# incremental Xcode builds do not recompile the bindings):
 #   tabswitcher.swift      Swift bindings (add to the app target)
 #   tabswitcherFFI.h       C header for the FFI
 #   module.modulemap       Clang module `tabswitcherFFI`; UniFFI names it tabswitcherFFI.modulemap,
@@ -13,18 +14,20 @@ cd "$(dirname "$0")/.."
 TARGET=aarch64-apple-darwin
 REL=target/$TARGET/release
 OUT=app/Generated
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
 
 cargo build --release -p tabswitcher-mac --target "$TARGET"
 
-rm -rf "$OUT"
-mkdir -p "$OUT"
 cargo run -q -p tabswitcher-mac --features cli --bin uniffi-bindgen -- \
-    generate --library "$REL/libtabswitcher.dylib" --language swift --out-dir "$OUT"
-mv "$OUT/tabswitcherFFI.modulemap" "$OUT/module.modulemap"
-cp "$REL/libtabswitcher.a" "$OUT/"
+    generate --library "$REL/libtabswitcher.dylib" --language swift --out-dir "$TMP"
+mv "$TMP/tabswitcherFFI.modulemap" "$TMP/module.modulemap"
+cp "$REL/libtabswitcher.a" "$TMP/"
 
+mkdir -p "$OUT"
 for f in tabswitcher.swift tabswitcherFFI.h module.modulemap libtabswitcher.a; do
-    test -s "$OUT/$f" || { echo "missing $OUT/$f" >&2; exit 1; }
+    test -s "$TMP/$f" || { echo "missing $f" >&2; exit 1; }
+    cmp -s "$TMP/$f" "$OUT/$f" || cp "$TMP/$f" "$OUT/$f"
     echo "$PWD/$OUT/$f"
 done
 

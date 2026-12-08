@@ -47,11 +47,16 @@ struct GeneralView: View {
                 }
             }
 
-            if let error = model.error {
+            if let error = model.settingsError {
                 Section { ErrorText(error) }
             }
         }
         .formStyle(.grouped)
+        // The user may approve or remove the login item in System Settings meanwhile.
+        .onAppear { login = SMAppService.mainApp.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            login = SMAppService.mainApp.status
+        }
     }
 
     private func setLogin(_ on: Bool) {

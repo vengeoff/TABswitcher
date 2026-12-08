@@ -8,7 +8,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("TABswitcher нужны два разрешения").font(.title2.weight(.semibold))
-                Text("Они нужны, чтобы заметить слово, набранное не в той раскладке, и перепечатать его. Нажатия клавиш не сохраняются и никуда не отправляются.")
+                Text("Они нужны, чтобы заметить слово, набранное не в той раскладке, и перепечатать его. Нажатия клавиш не записываются и никуда не отправляются. Выученные слова хранятся только на этом Mac.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -18,8 +18,10 @@ struct OnboardingView: View {
             step("Универсальный доступ", "Позволяет стереть слово и напечатать исправленное.",
                  granted: model.accessibility, pane: "Privacy_Accessibility")
 
-            if model.permitted, let error = model.error {
+            if model.permitted, let error = model.startError {
                 ErrorText(error)
+                Text("Окно закроется само, когда TABswitcher сможет запуститься.")
+                    .foregroundStyle(.secondary)
             } else {
                 Text("Включите TABswitcher в обоих списках. Окно закроется само, когда всё будет готово.")
                     .foregroundStyle(.secondary)
@@ -30,12 +32,13 @@ struct OnboardingView: View {
         .frame(width: 460)
         .task {
             // Runs only while the window is open: SwiftUI cancels it on close.
+            // shortcut: retries start() every second (store + models reload) while a
+            // non-permission error persists; watch input-source changes if that gets heavy.
             while !Task.isCancelled {
                 model.refreshPermissions()
                 if model.permitted {
                     model.start()
-                    if model.running { dismissWindow(id: "onboarding") }
-                    return
+                    if model.running { return dismissWindow(id: "onboarding") }
                 }
                 try? await Task.sleep(for: .seconds(1))
             }

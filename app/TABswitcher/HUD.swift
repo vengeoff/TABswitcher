@@ -22,7 +22,9 @@ final class HUD {
     func show(word: String, lang: FfiLang) {
         host.rootView = HUDView(word: word, lang: lang)
         let size = host.fittingSize
-        if let screen = NSScreen.main?.visibleFrame {
+        let mouse = NSEvent.mouseLocation
+        let active = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        if let screen = active?.visibleFrame {
             panel.setFrame(NSRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 12,
                                   width: size.width, height: size.height), display: true)
         }

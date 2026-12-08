@@ -22,6 +22,15 @@ struct MenuBarView: View {
 
             status
 
+            if !model.warnings.isEmpty {
+                HStack {
+                    ErrorText("Есть предупреждения о загрузке данных")
+                    Spacer()
+                    Button("Показать") { showSettings(tab: "general") }
+                }
+            }
+            if let error = model.settingsError { ErrorText(error) }
+
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
@@ -45,11 +54,8 @@ struct MenuBarView: View {
             Divider()
 
             HStack {
-                Button("Настройки…") {
-                    NSApp.activate()
-                    openSettings()
-                }
-                .keyboardShortcut(",")
+                Button("Настройки…") { showSettings(tab: nil) }
+                    .keyboardShortcut(",")
                 Spacer()
                 Button("Завершить") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
@@ -57,15 +63,27 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 300)
+        .onAppear(perform: model.refreshPermissions)
+    }
+
+    private func showSettings(tab: String?) {
+        if let tab { model.settingsTab = tab }
+        NSApp.activate()
+        openSettings()
     }
 
     @ViewBuilder private var status: some View {
         if !model.running {
             VStack(alignment: .leading, spacing: 8) {
-                ErrorText(model.error ?? "Нужны разрешения «Мониторинг ввода» и «Универсальный доступ».")
-                Button("Выдать разрешения…") {
-                    openWindow(id: "onboarding")
-                    NSApp.activate()
+                if !model.permitted {
+                    ErrorText("Нужны разрешения «Мониторинг ввода» и «Универсальный доступ».")
+                    Button("Выдать разрешения…") {
+                        openWindow(id: "onboarding")
+                        NSApp.activate()
+                    }
+                } else {
+                    ErrorText(model.startError ?? "TABswitcher не запущен.")
+                    Button("Повторить запуск", action: model.start)
                 }
             }
         } else if !model.settings.enabled {

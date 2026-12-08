@@ -8,6 +8,7 @@ struct LearnedView: View {
     @Environment(AppModel.self) private var model
     @State private var items: [Learned] = []
     @State private var selection = Set<String>()
+    @State private var error: String?
     @State private var confirmClear = false
 
     var body: some View {
@@ -16,6 +17,7 @@ struct LearnedView: View {
                 Text("Учиться на моих исправлениях")
                 Text("Выученные слова хранятся только на этом Mac.")
             }
+            if let e = model.settingsError { ErrorText(e) }
             Table(items, selection: $selection) {
                 TableColumn("Слово", value: \.word)
                 TableColumn("Язык") { Text($0.lang.badge) }.width(60)
@@ -30,13 +32,13 @@ struct LearnedView: View {
                 Spacer()
                 Button("Очистить всё…") { confirmClear = true }.disabled(items.isEmpty)
             }
-            if let error = model.error { ErrorText(error) }
+            if let error { ErrorText(error) }
         }
         .padding(20)
         .onAppear(perform: reload)
         .confirmationDialog("Очистить всё выученное?", isPresented: $confirmClear) {
             Button("Очистить", role: .destructive) {
-                model.attempt { try model.core.clearLearned() }
+                error = failure { try model.core.clearLearned() }
                 reload()
             }
         } message: {
@@ -44,12 +46,13 @@ struct LearnedView: View {
         }
     }
 
+    /// Keeps the error of the edit that triggered the reload unless the read fails too.
     private func reload() {
-        items = (try? model.core.learned()) ?? items
+        if let e = failure({ items = try model.core.learned() }) { error = e }
     }
 
     private func forget() {
-        model.attempt {
+        error = failure {
             for item in items where selection.contains(item.id) {
                 try model.core.forgetLearned(word: item.word, lang: item.lang)
             }

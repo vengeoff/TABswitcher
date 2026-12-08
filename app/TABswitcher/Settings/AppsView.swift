@@ -33,7 +33,7 @@ struct AppsView: View {
                 .fixedSize()
                 Button("Удалить", action: remove).disabled(selection.isEmpty)
             }
-            if let error = model.error { ErrorText(error) }
+            if let error = model.settingsError { ErrorText(error) }
         }
         .padding(20)
     }

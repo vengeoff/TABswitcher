@@ -10,6 +10,7 @@ struct AutoreplaceView: View {
     @State private var from = ""
     @State private var to = ""
     @State private var selection = Set<String>()
+    @State private var error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -32,19 +33,21 @@ struct AutoreplaceView: View {
                 Spacer()
                 Text("Всего: \(pairs.count)").foregroundStyle(.secondary)
             }
-            if let error = model.error { ErrorText(error) }
+            if let error { ErrorText(error) }
         }
         .padding(20)
         .onAppear(perform: reload)
     }
 
+    /// Keeps the error of the edit that triggered the reload unless the read fails too.
     private func reload() {
-        pairs = (try? model.core.autoreplace()) ?? pairs
+        if let e = failure({ pairs = try model.core.autoreplace() }) { error = e }
     }
 
     private func add() {
         guard !from.isEmpty, !to.isEmpty else { return }
-        if model.attempt({ try model.core.setAutoreplace(from: from, to: to) }) {
+        error = failure { try model.core.setAutoreplace(from: from, to: to) }
+        if error == nil {
             from = ""
             to = ""
         }
@@ -52,7 +55,7 @@ struct AutoreplaceView: View {
     }
 
     private func remove() {
-        model.attempt { for f in selection { try model.core.removeAutoreplace(from: f) } }
+        error = failure { for f in selection { try model.core.removeAutoreplace(from: f) } }
         selection = []
         reload()
     }

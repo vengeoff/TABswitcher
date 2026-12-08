@@ -6,6 +6,7 @@ struct ExceptionsView: View {
     @State private var query = ""
     @State private var newWord = ""
     @State private var selection = Set<String>()
+    @State private var error: String?
 
     private var filtered: [String] {
         query.isEmpty ? words : words.filter { $0.localizedCaseInsensitiveContains(query) }
@@ -31,26 +32,27 @@ struct ExceptionsView: View {
                 Spacer()
                 Text("Всего: \(words.count)").foregroundStyle(.secondary)
             }
-            if let error = model.error { ErrorText(error) }
+            if let error { ErrorText(error) }
         }
         .padding(20)
         .onAppear(perform: reload)
     }
 
+    /// Keeps the error of the edit that triggered the reload unless the read fails too.
     private func reload() {
-        // Keeps model.error from the edit that triggered the reload.
-        words = (try? model.core.exceptions()) ?? words
+        if let e = failure({ words = try model.core.exceptions() }) { error = e }
     }
 
     private func add() {
         let word = newWord.trimmingCharacters(in: .whitespaces)
         guard !word.isEmpty else { return }
-        if model.attempt({ try model.core.addException(word: word) }) { newWord = "" }
+        error = failure { try model.core.addException(word: word) }
+        if error == nil { newWord = "" }
         reload()
     }
 
     private func remove() {
-        model.attempt { for w in selection { try model.core.removeException(word: w) } }
+        error = failure { for w in selection { try model.core.removeException(word: w) } }
         selection = []
         reload()
     }

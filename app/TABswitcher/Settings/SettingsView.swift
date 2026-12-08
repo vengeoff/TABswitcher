@@ -4,17 +4,18 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        TabView {
-            GeneralView().tabItem { Label("Основные", systemImage: "gearshape") }
-            HotkeysView().tabItem { Label("Хоткеи", systemImage: "command") }
-            needsCore(ExceptionsView()).tabItem { Label("Исключения", systemImage: "text.badge.xmark") }
-            needsCore(AutoreplaceView()).tabItem { Label("Автозамена", systemImage: "arrow.left.arrow.right") }
-            needsCore(LearnedView()).tabItem { Label("Обучение", systemImage: "character.book.closed") }
-            AppsView().tabItem { Label("Приложения", systemImage: "app.badge") }
-            needsCore(ImportExportView()).tabItem { Label("Импорт и экспорт", systemImage: "square.and.arrow.down") }
-            AboutView().tabItem { Label("О программе", systemImage: "info.circle") }
+        @Bindable var model = model
+        TabView(selection: $model.settingsTab) {
+            GeneralView().tabItem { Label("Основные", systemImage: "gearshape") }.tag("general")
+            HotkeysView().tabItem { Label("Хоткеи", systemImage: "command") }.tag("hotkeys")
+            needsCore(ExceptionsView()).tabItem { Label("Исключения", systemImage: "text.badge.xmark") }.tag("exceptions")
+            needsCore(AutoreplaceView()).tabItem { Label("Автозамена", systemImage: "arrow.left.arrow.right") }.tag("autoreplace")
+            needsCore(LearnedView()).tabItem { Label("Обучение", systemImage: "character.book.closed") }.tag("learned")
+            AppsView().tabItem { Label("Приложения", systemImage: "app.badge") }.tag("apps")
+            needsCore(ImportExportView()).tabItem { Label("Импорт", systemImage: "square.and.arrow.down") }.tag("import")
+            AboutView().tabItem { Label("О программе", systemImage: "info.circle") }.tag("about")
         }
-        .frame(width: 760, height: 480)
+        .frame(width: 720, height: 480)
     }
 
     /// The word lists live in the running core.
@@ -24,7 +25,7 @@ struct SettingsView: View {
         } else {
             ContentUnavailableView(
                 "TABswitcher не запущен", systemImage: "pause.rectangle",
-                description: Text("Списки можно редактировать после того, как выданы разрешения.")
+                description: Text("Списки можно редактировать, когда TABswitcher запущен.")
             )
         }
     }

@@ -32,13 +32,20 @@ extension DataKind {
     var types: [UTType] { self == .exceptions ? [.plainText] : [.commaSeparatedText, .plainText] }
 }
 
+/// A replace import waiting for confirmation.
+private struct Replace {
+    let kind: DataKind
+    let url: URL
+}
+
 struct ImportExportView: View {
     @Environment(AppModel.self) private var model
     @State private var pending: (kind: DataKind, mode: ImportMode)?
     @State private var picking = false
-    @State private var replaceFile: URL?
+    @State private var replace: Replace?
     @State private var result: (kind: DataKind, report: ImportReport)?
     @State private var saved: String?
+    @State private var error: String?
 
     var body: some View {
         Form {
@@ -55,22 +62,29 @@ struct ImportExportView: View {
             }
             if let result { report(result.kind, result.report) }
             if let saved { Section { Label(saved, systemImage: "checkmark.circle") } }
-            if let error = model.error { Section { ErrorText(error) } }
+            if let error { Section { ErrorText(error) } }
         }
         .formStyle(.grouped)
         .fileImporter(isPresented: $picking, allowedContentTypes: pending?.kind.types ?? [.plainText]) { r in
-            guard let url = try? r.get(), let pending else { return }
-            if pending.mode == .replace { replaceFile = url } else { run(url) }
+            guard let pending else { return }
+            switch r {
+            case .failure(let e):
+                error = "Не удалось открыть файл: \(e.localizedDescription)"
+            case .success(let url) where pending.mode == .replace:
+                // Next runloop turn: the dialog is not shown while the open panel is still closing.
+                Task { replace = Replace(kind: pending.kind, url: url) }
+            case .success(let url):
+                run(pending.kind, .merge, url)
+            }
         }
         .confirmationDialog(
-            "Заменить список «\(pending?.kind.title ?? "")»?",
-            isPresented: Binding(get: { replaceFile != nil }, set: { if !$0 { replaceFile = nil } })
-        ) {
-            Button("Заменить", role: .destructive) {
-                if let replaceFile { run(replaceFile) }
-            }
-        } message: {
-            Text("Текущий список будет полностью заменён содержимым файла «\(replaceFile?.lastPathComponent ?? "")». Отменить это нельзя.")
+            "Заменить список «\(replace?.kind.title ?? "")»?",
+            isPresented: Binding(get: { replace != nil }, set: { if !$0 { replace = nil } }),
+            presenting: replace
+        ) { r in
+            Button("Заменить", role: .destructive) { run(r.kind, .replace, r.url) }
+        } message: { r in
+            Text("Текущий список будет полностью заменён содержимым файла «\(r.url.lastPathComponent)». Отменить это нельзя.")
         }
     }
 
@@ -79,13 +93,10 @@ struct ImportExportView: View {
         picking = true
     }
 
-    private func run(_ url: URL) {
-        guard let pending else { return }
+    private func run(_ kind: DataKind, _ mode: ImportMode, _ url: URL) {
         saved = nil
         result = nil
-        model.attempt {
-            result = (pending.kind, try model.core.importFile(kind: pending.kind, path: url.path, mode: pending.mode))
-        }
+        error = failure { result = (kind, try model.core.importFile(kind: kind, path: url.path, mode: mode)) }
     }
 
     private func export(_ kind: DataKind) {
@@ -94,9 +105,8 @@ struct ImportExportView: View {
         panel.allowedContentTypes = kind.types
         guard panel.runModal() == .OK, let url = panel.url else { return }
         result = nil
-        if model.attempt({ try model.core.exportFile(kind: kind, path: url.path) }) {
-            saved = "Сохранено: \(url.lastPathComponent)"
-        }
+        error = failure { try model.core.exportFile(kind: kind, path: url.path) }
+        saved = error == nil ? "Сохранено: \(url.lastPathComponent)" : nil
     }
 
     private func report(_ kind: DataKind, _ r: ImportReport) -> some View {

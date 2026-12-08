@@ -25,8 +25,12 @@ final class AppModel {
     private(set) var inputMonitoring = false
     /// Notes from the last load; cleared by the user in Settings.
     var warnings: [String] = []
-    /// The last failed core call, shown inline.
-    var error: String?
+    /// Why the core is not running; cleared only by a successful start.
+    private(set) var startError: String?
+    /// The last failed settings write, shown next to the settings controls.
+    var settingsError: String?
+    /// The selected Settings tab, so the menu can open a specific one.
+    var settingsTab = "general"
     var hud = UserDefaults.standard.object(forKey: "hud") as? Bool ?? true {
         didSet { UserDefaults.standard.set(hud, forKey: "hud") }
     }
@@ -72,12 +76,7 @@ final class AppModel {
     }
 
     func start() {
-        do {
-            try core.start()
-            error = nil
-        } catch {
-            self.error = describe(error)
-        }
+        startError = failure { try core.start() }
         running = core.isRunning()
         layout = core.layout()
         settings = core.settings()
@@ -87,7 +86,7 @@ final class AppModel {
     func update(_ change: (inout FfiSettings) -> Void) {
         var s = settings
         change(&s)
-        attempt {
+        settingsError = failure {
             try core.setSettings(settings: s)
             settings = s
         }
@@ -95,19 +94,6 @@ final class AppModel {
 
     func binding<T>(_ key: WritableKeyPath<FfiSettings, T>) -> Binding<T> {
         Binding(get: { self.settings[keyPath: key] }, set: { v in self.update { $0[keyPath: key] = v } })
-    }
-
-    /// Runs a core call and records its error for inline display.
-    @discardableResult
-    func attempt(_ call: () throws -> Void) -> Bool {
-        do {
-            try call()
-            error = nil
-            return true
-        } catch {
-            self.error = describe(error)
-            return false
-        }
     }
 
     fileprivate func didSwitch(from: String, to: String, lang: FfiLang) {
@@ -121,6 +107,16 @@ final class AppModel {
 
     /// The pause hotkey changed `enabled` inside the core.
     fileprivate func didPause() { settings = core.settings() }
+}
+
+/// Runs a core call; returns its error message, or nil on success.
+func failure(_ call: () throws -> Void) -> String? {
+    do {
+        try call()
+        return nil
+    } catch {
+        return describe(error)
+    }
 }
 
 func describe(_ error: Error) -> String {

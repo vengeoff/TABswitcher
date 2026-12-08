@@ -3,47 +3,49 @@ import SwiftUI
 
 struct HotkeysView: View {
     @Environment(AppModel.self) private var model
+    /// The action being recorded; one recorder at a time.
+    @State private var recording: WritableKeyPath<FfiSettings, String>?
+    @State private var monitor: Any?
+    @State private var hint: String?
+
+    private var actions: [(title: String, key: WritableKeyPath<FfiSettings, String>)] {
+        [
+            ("Исправить последнее слово", \.hotkeyConvertLast),
+            ("Исправить выделенный текст", \.hotkeyConvertSelection),
+            ("Транслитерировать выделенный текст", \.hotkeyTransliterate),
+            ("Сменить регистр выделенного текста", \.hotkeyToggleCase),
+            ("Пауза", \.hotkeyPause),
+        ]
+    }
 
     var body: some View {
         Form {
             Section {
-                row("Исправить последнее слово", \.hotkeyConvertLast)
-                row("Исправить выделенный текст", \.hotkeyConvertSelection)
-                row("Транслитерировать выделенный текст", \.hotkeyTransliterate)
-                row("Сменить регистр выделенного текста", \.hotkeyToggleCase)
-                row("Пауза", \.hotkeyPause)
+                ForEach(actions, id: \.title) { action in
+                    LabeledContent(action.title) { field(action.key) }
+                }
             } footer: {
-                Text("Нажмите на поле, затем нужное сочетание. Esc отменяет запись.")
+                Text("Нажмите на поле, затем нужное сочетание с ⌘, ⌃ или ⌥. Esc отменяет запись.")
                     .foregroundStyle(.secondary)
             }
-            if let error = model.error {
-                Section { ErrorText(error) }
-            }
+            if let hint { Section { ErrorText(hint) } }
+            if let error = model.settingsError { Section { ErrorText(error) } }
         }
         .formStyle(.grouped)
+        .onDisappear(perform: stop)
     }
 
-    private func row(_ title: String, _ key: WritableKeyPath<FfiSettings, String>) -> some View {
-        LabeledContent(title) { HotkeyField(value: model.binding(key)) }
-    }
-}
-
-/// Records `"<mods>+<keycode>"` while active; the menu offers double Shift and "off".
-struct HotkeyField: View {
-    @Binding var value: String
-    @State private var monitor: Any?
-
-    var body: some View {
+    private func field(_ key: WritableKeyPath<FfiSettings, String>) -> some View {
         HStack(spacing: 4) {
             Button {
-                monitor == nil ? record() : stop()
+                recording == key ? stop() : record(key)
             } label: {
-                Text(monitor == nil ? Hotkey.display(value) : "Нажмите сочетание…")
+                Text(recording == key ? "Нажмите сочетание…" : Hotkey.display(model.settings[keyPath: key]))
                     .frame(minWidth: 130)
             }
             Menu {
-                Button("Двойной Shift") { value = "double:shift" }
-                Button("Отключить") { value = "" }
+                Button("Двойной Shift") { assign("double:shift", to: key) }
+                Button("Отключить") { assign("", to: key) }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -52,17 +54,21 @@ struct HotkeyField: View {
             .fixedSize()
             .accessibilityLabel("Другие варианты")
         }
-        .onDisappear(perform: stop)
     }
 
-    private func record() {
+    private func record(_ key: WritableKeyPath<FfiSettings, String>) {
+        stop()
+        hint = nil
+        recording = key
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             MainActor.assumeIsolated {
-                if let s = Hotkey.encode(flags: event.modifierFlags, keyCode: event.keyCode) {
-                    value = s
+                if event.keyCode == 53 {
                     stop()
-                } else if event.keyCode == 53 {
+                } else if let s = Hotkey.encode(flags: event.modifierFlags, keyCode: event.keyCode) {
                     stop()
+                    assign(s, to: key)
+                } else {
+                    hint = "Нужна клавиша ⌘, ⌃ или ⌥; ⇧ можно добавить к ним."
                 }
             }
             return nil
@@ -72,6 +78,17 @@ struct HotkeyField: View {
     private func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        recording = nil
+    }
+
+    private func assign(_ value: String, to key: WritableKeyPath<FfiSettings, String>) {
+        if !value.isEmpty,
+           let other = actions.first(where: { $0.key != key && model.settings[keyPath: $0.key] == value }) {
+            hint = "\(Hotkey.display(value)) уже назначено действию «\(other.title)»."
+            return
+        }
+        hint = nil
+        model.update { $0[keyPath: key] = value }
     }
 }
 
@@ -85,7 +102,8 @@ enum Hotkey {
 
     static func encode(flags: NSEvent.ModifierFlags, keyCode: UInt16) -> String? {
         let names = mods.filter { flags.contains($0.1) }.map(\.0)
-        guard !names.isEmpty, keyCode < 128 else { return nil }
+        // A plain or Shift-only key would fire while typing.
+        guard names.contains(where: { $0 != "shift" }), keyCode < 128 else { return nil }
         return (names + [String(keyCode)]).joined(separator: "+")
     }
 
@@ -120,6 +138,8 @@ enum Hotkey {
         assert(display("double:shift") == "Двойной Shift")
         assert(encode(flags: [.shift, .option, .control, .command], keyCode: 8) == "cmd+ctrl+opt+shift+8")
         assert(encode(flags: [], keyCode: 8) == nil)
+        assert(encode(flags: .shift, keyCode: 8) == nil)
+        assert(encode(flags: [.shift, .option], keyCode: 49) == "opt+shift+49")
         assert(encode(flags: .command, keyCode: 200) == nil)
     }
     #endif

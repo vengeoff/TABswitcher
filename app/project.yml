@@ -27,6 +27,18 @@ targets:
         outputFiles:
           - $(PROJECT_DIR)/Generated/tabswitcher.swift
           - $(PROJECT_DIR)/Generated/libtabswitcher.a
+    # What libtabswitcher.a needs, from
+    # `cargo rustc -p tabswitcher-mac --release -- --print native-static-libs`.
+    dependencies:
+      - sdk: AppKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: ApplicationServices.framework
+      - sdk: Carbon.framework
+      - sdk: IOKit.framework
+      - sdk: libobjc.tbd
+      - sdk: libiconv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.tabswitcher.TABswitcher
@@ -41,4 +53,4 @@ targets:
         SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/Generated
         HEADER_SEARCH_PATHS: $(PROJECT_DIR)/Generated
         LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/Generated
-        OTHER_LDFLAGS: -ltabswitcher -framework Carbon
+        OTHER_LDFLAGS: -ltabswitcher
