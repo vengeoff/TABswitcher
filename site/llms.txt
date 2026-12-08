@@ -7,7 +7,10 @@
 - Learns locally: two undos of a correction stop it for that word; two manual conversions make it automatic.
 - Imports and exports dictionaries: exceptions as TXT (one word per line, `#` comments), autoreplace as CSV `from,to`, learned words as CSV `word,lang,count`.
 - Needs Input Monitoring (to see keystrokes) and Accessibility (to erase and retype the word). Keystrokes are not logged or sent. The only network access is the optional Sparkle update check in release builds.
-- Install: DMG from GitHub Releases, or `brew install --cask __OWNER__/tap/tab-switcher`.
+- Install: DMG from GitHub Releases. A Homebrew tap is planned.
+- Compared with Punto Switcher for Mac: open source (MIT), TXT/CSV import and export, on-device learning with a visible, editable list, no telemetry.
+- Accuracy on the bundled evaluation set (3 106 cases): precision 100%, recall about 98%.
+- Planned, no dates: Windows, more languages and layouts, fewer missed corrections.
 - Not available for Intel Macs. Only Russian and English layouts in version 1.
 
 ## Links

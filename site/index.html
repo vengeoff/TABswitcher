@@ -53,6 +53,7 @@
   </a>
   <nav aria-label="Разделы">
     <a href="#install">Установка</a>
+    <a href="#compare">Сравнение</a>
     <a href="#faq">Вопросы</a>
     <a href="https://github.com/__OWNER__/__REPO__">GitHub</a>
   </nav>
@@ -65,14 +66,14 @@
       <p class="lede">Tab Switcher замечает слово, набранное в английской раскладке вместо русской или наоборот, перепечатывает его и переключает раскладку. Бесплатная программа для Mac с открытым кодом, аналог Punto Switcher.</p>
       <div class="cta">
         <a class="button" href="https://github.com/__OWNER__/__REPO__/releases/latest">Скачать DMG</a>
-        <p class="brew"><span class="brew-label">или через Homebrew</span> <code class="selectable">brew install --cask __OWNER__/tap/tab-switcher</code></p>
+        <a class="button button-quiet" href="https://github.com/__OWNER__/__REPO__">Исходный код</a>
       </div>
       <p class="req">macOS 14 и новее, только Apple Silicon (M1 и новее). Лицензия MIT.</p>
     </div>
 
     <figure class="specimen" aria-label="Пример: набрано ghbdtn, после пробела стало привет">
-      <div class="line typed" aria-hidden="true"><span class="wrong">ghbdtn</span><kbd class="key key-space">пробел</kbd></div>
-      <div class="line fixed" aria-hidden="true"><span>привет</span><span class="caret"></span></div>
+      <div class="line typed" aria-hidden="true"><span class="wrong">ghbdtn</span><kbd class="key key-space">пробел</kbd><span class="layout">EN</span></div>
+      <div class="line fixed" aria-hidden="true"><span class="word">привет</span><span class="caret"></span><span class="layout layout-ru">RU</span></div>
       <figcaption>Слово исправляется после пробела, знака препинания или Enter. Раскладка переключается на русскую.</figcaption>
     </figure>
   </section>
@@ -171,7 +172,39 @@ kubectl,en,4</code></pre>
     <h2 id="inside-title">Лёгкая и открытая</h2>
     <div>
       <p>Ядро написано на Rust, интерфейс на SwiftUI, программа живёт в строке меню. Мы замерили её на MacBook Pro с M1 Pro: обработка одного нажатия в самой программе занимает около 5&nbsp;микросекунд (p99, без учёта системы), в простое процессор не нагружается, а память приложения с работающим ядром по нашей оценке около 28&nbsp;МБ (столбец «Память» в Мониторе активности). <a href="https://github.com/__OWNER__/__REPO__/blob/main/docs/perf.md">Как мерили</a>.</p>
+      <p>Точность проверяем на наборе из 3&nbsp;106 слов, который лежит в репозитории: лишних исправлений 0, найдено около 98% слов, набранных не в той раскладке. Остальные 2% программа оставляет как есть, их можно поправить двойным Shift.</p>
       <p>Исходный код открыт под лицензией MIT. Программа бесплатная, без рекламы и подписок.</p>
+    </div>
+  </section>
+
+  <section class="band" id="compare" aria-labelledby="compare-title">
+    <h2 id="compare-title">Чем отличается от Punto Switcher</h2>
+    <div class="table-wrap">
+      <table class="compare">
+        <thead>
+          <tr><th scope="col"><span class="visually-hidden">Что сравниваем</span></th><th scope="col">Tab Switcher</th><th scope="col">Punto Switcher для Mac</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Исходный код</th><td>Открыт, лицензия MIT</td><td>Закрыт</td></tr>
+          <tr><th scope="row">Цена</th><td>Бесплатно</td><td>Бесплатно</td></tr>
+          <tr><th scope="row">Импорт и экспорт словарей</th><td>TXT и CSV, отчёт об ошибках по строкам</td><td>Нет</td></tr>
+          <tr><th scope="row">Обучение на ваших исправлениях</th><td>Да, на вашем Mac. Список выученного виден, выгружается и удаляется</td><td>Нет</td></tr>
+          <tr><th scope="row">Сеть</th><td>Только проверка обновлений, отключается. Аналитики и телеметрии нет, это видно в коде</td><td>Код закрыт, проверить нельзя</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Сравнение с версией для Mac по состоянию на декабрь 2026 года. Если что-то устарело, напишите в <a href="https://github.com/__OWNER__/__REPO__/issues">issues</a>, поправим.</p>
+  </section>
+
+  <section class="band split" id="roadmap" aria-labelledby="roadmap-title">
+    <h2 id="roadmap-title">Что дальше</h2>
+    <div>
+      <ul class="plan">
+        <li><strong>Windows.</strong> То же ядро на Rust с нативной оболочкой.</li>
+        <li><strong>Другие языки.</strong> Украинская и другие раскладки помимо русской и английской.</li>
+        <li><strong>Точнее исправления.</strong> Меньше пропущенных слов при том же правиле: при сомнении не трогать.</li>
+      </ul>
+      <p class="note">Это планы без сроков. Подробности в <a href="https://github.com/__OWNER__/__REPO__/blob/main/docs/plan-wave2.md">плане разработки</a>.</p>
     </div>
   </section>
 
@@ -181,8 +214,7 @@ kubectl,en,4</code></pre>
       <ol class="steps">
         <li>
           <h3>Скачайте и перенесите в «Программы»</h3>
-          <p><a href="https://github.com/__OWNER__/__REPO__/releases/latest">Скачайте DMG</a> со страницы последнего релиза, откройте его и перетащите Tab Switcher в папку «Программы». Или установите через Homebrew:</p>
-          <p><code class="selectable block">brew install --cask __OWNER__/tap/tab-switcher</code></p>
+          <p><a href="https://github.com/__OWNER__/__REPO__/releases/latest">Скачайте DMG</a> со страницы последнего релиза, откройте его и перетащите Tab Switcher в папку «Программы». Установка через Homebrew появится позже.</p>
         </li>
         <li>
           <h3>Откройте в первый раз</h3>
@@ -204,14 +236,9 @@ kubectl,en,4</code></pre>
         </li>
       </ol>
       <div class="install-shots">
-        <figure class="shot">
-          <img src="assets/permissions.webp" width="920" height="786" loading="lazy" decoding="async"
-               alt="Окно «Разрешения Tab Switcher»: программе нужны Мониторинг ввода, чтобы видеть нажатия клавиш, и Универсальный доступ, чтобы стереть слово и напечатать исправленное. У каждого пункта кнопка «Открыть Системные настройки».">
-          <figcaption>Первый запуск: окно разрешений.</figcaption>
-        </figure>
         <figure class="shot shot-small">
-          <img src="assets/menu.webp" width="600" height="460" loading="lazy" decoding="async"
-               alt="Меню Tab Switcher в строке меню: предупреждение, что нужны разрешения «Мониторинг ввода» и «Универсальный доступ», кнопка «Выдать разрешения», список последних исправлений, кнопки «Настройки» и «Завершить».">
+          <img src="assets/menu.webp" width="600" height="398" loading="lazy" decoding="async"
+               alt="Меню программы в строке меню: предупреждение, что нужны разрешения «Мониторинг ввода» и «Универсальный доступ», кнопка «Выдать разрешения», список последних исправлений, кнопки «Настройки» и «Завершить».">
           <figcaption>Меню в строке меню, пока разрешения не выданы.</figcaption>
         </figure>
       </div>
