@@ -310,6 +310,17 @@ impl Core {
         self.with_service(|s| Ok(f(&lock(&s.user()))))
     }
 
+    /// Adds load notes not already listed: a quarantine note appears only on the load that
+    /// moved the file, so a later load must not drop it.
+    fn add_warnings(&self, new: impl IntoIterator<Item = String>) {
+        let mut w = lock(&self.warnings);
+        for n in new {
+            if !w.contains(&n) {
+                w.push(n);
+            }
+        }
+    }
+
     /// Applies `f` to the live user data and saves right away.
     fn edit(&self, f: impl FnOnce(&mut UserData) -> Result<(), String>) -> Result<(), CoreError> {
         self.with_service(|s| {
@@ -343,7 +354,7 @@ impl Core {
         if let Some(l) = lock(&self.listener).clone() {
             install(&s, l);
         }
-        *lock(&self.warnings) = s.warnings().to_vec();
+        self.add_warnings(s.warnings().iter().cloned());
         *g = Some(Arc::new(s));
         Ok(())
     }
@@ -372,7 +383,7 @@ impl Core {
             .map(Into::into)
     }
 
-    /// Notes about skipped rows or failed writes from the last load, for the UI.
+    /// Notes about skipped rows, quarantined files or failed writes from the loads so far, for the UI.
     pub fn warnings(&self) -> Vec<String> {
         lock(&self.warnings).clone()
     }
@@ -386,11 +397,11 @@ impl Core {
         }
         match Store::new(self.dir.clone()).load() {
             Ok(d) => {
-                *lock(&self.warnings) = d.warnings;
+                self.add_warnings(d.warnings);
                 d.settings.into()
             }
             Err(e) => {
-                *lock(&self.warnings) = vec![format!("cannot load settings: {e}")];
+                self.add_warnings([format!("cannot load settings: {e}")]);
                 Settings::default().into()
             }
         }
@@ -587,6 +598,26 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.contains(".tmp-")), "{names:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quarantine_warning_survives_later_loads() {
+        let dir = std::env::temp_dir().join(format!("tabswitcher-ffi-w-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.toml"), "not = = toml").unwrap();
+        let c = Core {
+            dir: dir.clone(),
+            service: Mutex::new(None),
+            listener: Mutex::new(None),
+            warnings: Mutex::new(Vec::new()),
+        };
+        // The first load moves the file aside; the second finds nothing wrong.
+        c.settings();
+        c.settings();
+        let w = c.warnings();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].starts_with("settings.toml: unreadable"), "{w:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -135,8 +135,8 @@ pub(crate) struct Inner {
     pub detector: Detector,
     sources: Sources,
     layout: AtomicU8,
-    /// `switch_layout` updated the cache, but the system may still be in the old layout.
-    pub switch_pending: AtomicBool,
+    /// Layout `switch_layout` asked the system for, until the system reports it (NO_LAYOUT: none).
+    switch_target: AtomicU8,
     listener: RwLock<Option<Listener>>,
     store: Mutex<Store>,
     save_failed: AtomicBool,
@@ -146,11 +146,17 @@ pub(crate) struct Inner {
 impl Inner {
     /// Cached current layout; None when the input source is neither EN nor RU.
     pub fn layout(&self) -> Option<Lang> {
-        match self.layout.load(Relaxed) {
-            0 => Some(Lang::En),
-            1 => Some(Lang::Ru),
-            _ => None,
-        }
+        decode(self.layout.load(Relaxed))
+    }
+
+    /// A switch is under way: the system may still type in the old layout.
+    pub fn switch_pending(&self) -> bool {
+        self.switch_target.load(Relaxed) != NO_LAYOUT
+    }
+
+    /// Reset paths: forget a switch that never reached the system.
+    pub fn clear_switch(&self) {
+        self.switch_target.store(NO_LAYOUT, Relaxed);
     }
 
     fn set_layout(&self, l: Option<Lang>) {
@@ -165,9 +171,15 @@ impl Inner {
     /// Main thread only (TIS).
     pub fn refresh_layout(&self) {
         let cur = self.sources.current();
-        if cur == self.layout() {
-            self.switch_pending.store(false, Relaxed);
+        let code = self.switch_target.load(Relaxed);
+        if !settled(decode(code), cur) {
+            // A refresh queued before the switch ran: keep the cache on the target.
+            return;
         }
+        // Only the target seen above: a newer switch from the tap thread stays pending.
+        let _ = self
+            .switch_target
+            .compare_exchange(code, NO_LAYOUT, Relaxed, Relaxed);
         self.set_layout(cur);
     }
 
@@ -181,14 +193,21 @@ impl Inner {
         main_async(Arc::into_raw(self.clone()) as *mut c_void, run);
     }
 
-    /// Updates the cache now (engine contract) and switches the system layout on the main queue.
-    pub fn switch_layout(&self, l: Lang) {
-        // Cleared by `refresh_layout` once the system reports `l` (change notification).
-        if self.layout() != Some(l) {
-            self.switch_pending.store(true, Relaxed);
+    /// Updates the cache now (engine contract) and switches the system layout on the main queue,
+    /// then refreshes there, so the target clears without waiting for a change notification.
+    pub fn switch_layout(self: &Arc<Self>, l: Lang) {
+        extern "C" fn run(ctx: *mut c_void) {
+            // SAFETY: ctx is the Box leaked below, reclaimed exactly once.
+            let (inner, l) = *unsafe { Box::from_raw(ctx as *mut (Arc<Inner>, Lang)) };
+            inner.sources.get(l).select();
+            inner.refresh_layout();
         }
+        self.switch_target.store(l as u8, Relaxed);
         self.set_layout(Some(l));
-        self.sources.get(l).select_async();
+        main_async(
+            Box::into_raw(Box::new((self.clone(), l))) as *mut c_void,
+            run,
+        );
     }
 
     pub fn emit(&self, e: Event) {
@@ -246,6 +265,20 @@ impl Inner {
     }
 }
 
+fn decode(code: u8) -> Option<Lang> {
+    match code {
+        0 => Some(Lang::En),
+        1 => Some(Lang::Ru),
+        _ => None,
+    }
+}
+
+/// True when no switch is pending or the system reached its `target`: `refresh_layout` may
+/// then clear the target and take the system layout `cur` into the cache.
+fn settled(target: Option<Lang>, cur: Option<Lang>) -> bool {
+    target.is_none() || cur == target
+}
+
 struct Threads {
     run_loop: CFRunLoop,
     tap: JoinHandle<()>,
@@ -294,7 +327,7 @@ impl Service {
             detector: Detector::embedded(),
             sources,
             layout: AtomicU8::new(NO_LAYOUT),
-            switch_pending: AtomicBool::new(false),
+            switch_target: AtomicU8::new(NO_LAYOUT),
             listener: RwLock::new(None),
             store: Mutex::new(store),
             save_failed: AtomicBool::new(false),
@@ -399,6 +432,21 @@ impl Drop for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_switch_settles_only_on_its_target() {
+        use Lang::*;
+        assert!(settled(None, Some(En)));
+        assert!(settled(None, None));
+        assert!(settled(Some(Ru), Some(Ru)));
+        // Stale refresh before the select ran, or a layout that is neither EN nor RU.
+        assert!(!settled(Some(Ru), Some(En)));
+        assert!(!settled(Some(Ru), None));
+        for l in [En, Ru] {
+            assert_eq!(decode(l as u8), Some(l));
+        }
+        assert_eq!(decode(NO_LAYOUT), None);
+    }
 
     #[test]
     fn start_refuses_off_main_thread() {

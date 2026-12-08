@@ -2,7 +2,7 @@
 //! switching, and the `KeyMap` built from their key layout data.
 
 use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFRelease, CFRetain, CFType, CFTypeRef, TCFType};
+use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::data::{CFDataGetBytePtr, CFDataRef};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
@@ -192,19 +192,10 @@ impl Sources {
 }
 
 impl Source {
-    /// `TISSelectInputSource` on the main queue (TIS expects the main thread).
-    pub fn select_async(&self) {
-        extern "C" fn run(ctx: *mut c_void) {
-            // SAFETY: ctx is the source retained below; released after use.
-            unsafe {
-                TISSelectInputSource(ctx as CFTypeRef);
-                CFRelease(ctx as CFTypeRef);
-            }
-        }
-        let p = self.src.as_CFTypeRef();
-        // SAFETY: the extra retain keeps the source alive until `run` releases it on the main queue.
-        unsafe { CFRetain(p) };
-        main_async(p as *mut c_void, run);
+    /// `TISSelectInputSource`. Main thread only (TIS expects it); see `Inner::switch_layout`.
+    pub fn select(&self) {
+        // SAFETY: a valid input source, kept alive by `self`.
+        unsafe { TISSelectInputSource(self.src.as_CFTypeRef()) };
     }
 
     /// (keycode, unshifted, shifted) for keycodes 0..=50, dead keys ignored.

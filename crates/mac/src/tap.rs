@@ -232,7 +232,7 @@ fn callback(
 fn refresh(inner: &Arc<Inner>, st: &mut State, again: bool) {
     st.stale = again;
     // The layout is re-read below; a stuck flag must not keep retyping keys.
-    inner.switch_pending.store(false, Relaxed);
+    inner.clear_switch();
     let app = frontmost_app();
     if app != st.app {
         lock(&inner.engine).on_reset();
@@ -279,10 +279,7 @@ fn key_down(
         return CallbackResult::Keep;
     };
     let action = lock(&inner.engine).on_key(k, layout, &st.app);
-    if action == Action::None
-        && inner.switch_pending.load(Relaxed)
-        && retype(&k, layout, &inner.keymap)
-    {
+    if action == Action::None && inner.switch_pending() && retype(&k, layout, &inner.keymap) {
         let steps = inject::plan(
             0,
             "",
@@ -351,7 +348,7 @@ fn command(inner: &Arc<Inner>, cmd: Command, proxy: CGEventTapProxy) {
 /// Carries out an engine action inside the callback. `original` is the triggering key-down,
 /// None for convert-last.
 fn perform(
-    inner: &Inner,
+    inner: &Arc<Inner>,
     action: Action,
     proxy: CGEventTapProxy,
     original: Option<&CGEvent>,
