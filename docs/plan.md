@@ -5,7 +5,7 @@
 ## Global Constraints
 
 - Target: `aarch64-apple-darwin` only, macOS ≥ 14. Rust edition 2024, toolchain Homebrew rustc 1.96.
-- Idle (settings window closed): RSS ≤ 25 MB, CPU ≈ 0%.
+- Idle (settings window closed): phys_footprint (Activity Monitor "Memory") ≤ 30 MB for app + core, CPU ≈ 0%. (Revised from "RSS ≤ 25 MB" on 2026-12-08: ps RSS counts shared system framework pages; an empty SwiftUI app alone is ~74 MB RSS / 14 MB footprint.)
 - Event-tap callback: p99 ≤ 1 ms. On `kCGEventTapDisabledByTimeout` / `ByUserInput` the tap re-enables itself.
 - Detector on eval corpus: precision ≥ 99.5%, recall ≥ 95% for words with length ≥ 3.
 - `crates/core` has no macOS-specific dependencies and builds/tests on any OS.

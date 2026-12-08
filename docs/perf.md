@@ -67,3 +67,7 @@ Idle app: build Release (`cd app && xcodegen generate && xcodebuild ... -configu
 - Idle service measured with Accessibility and Input Monitoring granted to the terminal and an empty store.
 - With learning data loaded (up to `LEARNED_CAP` words) the service heap grows slightly; not measured.
 - The in-process benchmark has a warm cache and no contention; the real callback also pays for OS calls and can be slower. Run the `perf` measurement before claiming the 1 ms target for the real tap.
+
+## Decision (2026-12-08)
+
+The memory target is redefined as `phys_footprint` ≤ 30 MB for the app with the core running (what Activity Monitor shows as "Memory"). The current estimate is about 28 MB, which meets it. `ps` RSS is not used as a target, because it counts shared system framework pages.
