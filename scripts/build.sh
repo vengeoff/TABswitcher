@@ -12,6 +12,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 TARGET=aarch64-apple-darwin
+# The app supports macOS 14; without this rustc targets the build machine's macOS.
+export MACOSX_DEPLOYMENT_TARGET=14.0
 REL=target/$TARGET/release
 OUT=app/Generated
 TMP=$(mktemp -d)

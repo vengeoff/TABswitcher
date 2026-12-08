@@ -1,0 +1,220 @@
+# Builds, signs and publishes a release when a `v*` tag is pushed. See docs/RELEASING.md
+# for the secrets and variables it uses; every one of them is optional.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    permissions:
+      contents: write # create the GitHub Release
+    outputs:
+      pages: ${{ steps.pages.outputs.ready }}
+    env:
+      TAG: ${{ github.ref_name }}
+      OWNER: ${{ github.repository_owner }}
+      REPO_NAME: ${{ github.event.repository.name }}
+      # The app supports macOS 14: cargo, swiftc and ld all read this.
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      SPARKLE_VERSION: 2.10.1
+      SPARKLE_SHA256: 1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rustup, not Homebrew rust: Homebrew's std is built for the newest macOS only.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          rustup default stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          brew install xcodegen
+
+      - name: Version
+        run: |
+          VERSION=${TAG#v}
+          if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $TAG is not vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "DMG=TABswitcher-$VERSION.dmg"
+            echo "APP=$PWD/app/build/Build/Products/Release/TABswitcher.app"
+          } >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          HAS_SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+        run: |
+          # The updater is on only when the appcast can be signed; otherwise the app
+          # gets an empty feed URL and never touches the network.
+          if [ -n "$SPARKLE_PUBLIC_KEY" ] && [ "$HAS_SPARKLE_PRIVATE_KEY" = true ]; then
+            APPCAST_URL="https://$OWNER.github.io/$REPO_NAME/appcast.xml"
+            echo "UPDATER=true" >> "$GITHUB_ENV"
+          else
+            APPCAST_URL=
+            SPARKLE_PUBLIC_KEY=
+            echo "UPDATER=false" >> "$GITHUB_ENV"
+            echo "::warning::SPARKLE_PUBLIC_KEY or SPARKLE_ED_PRIVATE_KEY is not set: this build has no updater"
+          fi
+          cd app
+          xcodegen generate
+          xcodebuild -project TABswitcher.xcodeproj -scheme TABswitcher -configuration Release \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            APPCAST_URL="$APPCAST_URL" SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
+            build
+          # Objects built for a newer macOS make the app crash on 14 (wrong toolchain).
+          newer=$(otool -l Generated/libtabswitcher.a | awk '$1 == "minos" && $2 + 0 > 14')
+          if [ -n "$newer" ]; then
+            echo "::error::libtabswitcher.a contains objects for macOS newer than 14"
+            exit 1
+          fi
+          plutil -p "$APP/Contents/Info.plist" | grep -E 'Version|SU'
+
+      - name: Sign
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          HAS_NOTARY: ${{ secrets.NOTARY_APPLE_ID != '' && secrets.NOTARY_TEAM_ID != '' && secrets.NOTARY_PASSWORD != '' }}
+        run: |
+          if [ -z "$DEVELOPER_ID_P12" ] || [ -z "$DEVELOPER_ID_P12_PASSWORD" ] || [ "$HAS_NOTARY" != true ]; then
+            echo "::warning::Developer ID or notary secrets are not set: unsigned (ad hoc) build"
+            codesign --force --deep -s - "$APP"
+            echo "SIGNED=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          KEYCHAIN=$RUNNER_TEMP/signing.keychain-db
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/"Developer ID Application/ { print $2; exit }')
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No \"Developer ID Application\" identity in DEVELOPER_ID_P12"
+            exit 1
+          fi
+          echo "IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+          # Inside out, as Sparkle's documentation prescribes; no --deep.
+          sign() { codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" -s "$IDENTITY" "$@"; }
+          SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+          sign "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+          sign --preserve-metadata=entitlements "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+          sign "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE"
+          sign --entitlements app/TABswitcher/TABswitcher.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          echo "SIGNED=true" >> "$GITHUB_ENV"
+
+      - name: DMG
+        run: scripts/dmg.sh "$APP" "dist/$DMG"
+
+      - name: Notarize
+        if: env.SIGNED == 'true'
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          codesign --force --timestamp --keychain "$KEYCHAIN" -s "$IDENTITY" "dist/$DMG"
+          auth=(--apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD")
+          result=$(xcrun notarytool submit "dist/$DMG" "${auth[@]}" --wait --output-format json)
+          echo "$result"
+          if [ "$(plutil -extract status raw -o - - <<< "$result")" != Accepted ]; then
+            xcrun notarytool log "$(plutil -extract id raw -o - - <<< "$result")" "${auth[@]}"
+            exit 1
+          fi
+          xcrun stapler staple "dist/$DMG"
+          xcrun stapler validate "dist/$DMG"
+
+      - name: Appcast
+        if: env.UPDATER == 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/sparkle.tar.xz" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+          echo "$SPARKLE_SHA256  $RUNNER_TEMP/sparkle.tar.xz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/sparkle"
+          tar -xJf "$RUNNER_TEMP/sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle"
+          mkdir -p pages
+          # One item per release is enough: Sparkle only needs the newest version.
+          echo "$SPARKLE_ED_PRIVATE_KEY" | "$RUNNER_TEMP/sparkle/bin/generate_appcast" --ed-key-file - \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
+            --link "https://$OWNER.github.io/$REPO_NAME/" \
+            --maximum-deltas 0 -o "$PWD/pages/appcast.xml" dist
+          cat pages/appcast.xml
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && shasum -a 256 "$DMG" > "$DMG.sha256")
+          notes="Requires macOS 14 or later on Apple Silicon."
+          if [ "$SIGNED" != true ]; then
+            notes+=$'\n\n**Unsigned build.** macOS will refuse to open it with a double click: right-click TABswitcher.app → Open → Open (once).'
+          fi
+          gh release create "$TAG" "dist/$DMG" "dist/$DMG.sha256" --verify-tag \
+            --title "TABswitcher $VERSION" --notes "$notes" --generate-notes
+
+      - name: Homebrew cask
+        run: |
+          sha=$(cut -d ' ' -f 1 "dist/$DMG.sha256")
+          cask=$(sed -e '/^#/d' -e "s/__VERSION__/$VERSION/" -e "s/__SHA256__/$sha/" \
+            -e "s/__OWNER__/$OWNER/g" -e "s/__REPO__/$REPO_NAME/g" packaging/homebrew/tabswitcher.rb)
+          # Without Sparkle the app cannot update itself, so `brew upgrade` must do it.
+          if [ "$UPDATER" != true ]; then cask=$(grep -v 'auto_updates' <<< "$cask"); fi
+          echo "$cask"
+          printf '### Homebrew cask (Casks/tabswitcher.rb in your tap)\n\n```ruby\n%s\n```\n' "$cask" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pages content
+        id: pages
+        run: |
+          mkdir -p pages
+          if [ -d site ]; then cp -R site/. pages/; fi
+          if [ -n "$(ls -A pages)" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No site/ and no appcast: GitHub Pages is not deployed"
+          fi
+
+      - if: steps.pages.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: pages
+
+  pages:
+    needs: release
+    if: needs.release.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write # deploy to GitHub Pages
+      id-token: write # verify the deployment origin
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

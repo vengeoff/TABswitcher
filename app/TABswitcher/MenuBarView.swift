@@ -1,6 +1,8 @@
+import Sparkle
 import SwiftUI
 
 struct MenuBarView: View {
+    let updater: SPUStandardUpdaterController?
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
@@ -52,6 +54,13 @@ struct MenuBarView: View {
             }
 
             Divider()
+
+            if let updater {
+                Button("Проверить обновления…") {
+                    NSApp.activate()
+                    updater.checkForUpdates(nil)
+                }
+            }
 
             HStack {
                 Button("Настройки…") { showSettings(tab: nil) }

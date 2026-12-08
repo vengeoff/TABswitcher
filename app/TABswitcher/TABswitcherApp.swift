@@ -1,12 +1,19 @@
+import Sparkle
 import SwiftUI
 
 @main
 struct TABswitcherApp: App {
     @State private var model = AppModel()
+    /// Sparkle runs only in release builds: local builds have no feed URL or public key, so no update UI and no network.
+    private let updater: SPUStandardUpdaterController? = {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let configured = [info["SUFeedURL"], info["SUPublicEDKey"]].allSatisfy { ($0 as? String)?.isEmpty == false }
+        return configured ? SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil) : nil
+    }()
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarView().environment(model)
+            MenuBarView(updater: updater).environment(model)
         } label: {
             MenuBarLabel().environment(model)
         }
