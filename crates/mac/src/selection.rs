@@ -104,11 +104,10 @@ fn copied(mut moved: impl FnMut() -> bool, answer: u32, total: u32, tick: Durati
         .is_some_and(|i| i < answer)
 }
 
-/// Worth replacing: non-empty, and when it came from ⌘C, a single line. Editors (VS Code,
-/// Electron apps) copy the whole line without a selection, and a typed Return may send a chat
-/// message.
-fn usable(text: &str, from_copy: bool) -> bool {
-    !(text.is_empty() || (from_copy && text.contains(['\n', '\r'])))
+/// Worth replacing: non-empty, one line, no Tab. Editors (VS Code, Electron apps) copy the
+/// whole line without a selection, a typed Return may send a chat message, a Tab may move focus.
+fn usable(text: &str) -> bool {
+    !text.is_empty() && !text.contains(['\n', '\r', '\t'])
 }
 
 /// Waits (up to 1 s) until the user lets go of the hotkey's modifiers, so they do not mix
@@ -130,7 +129,7 @@ fn wait_modifiers_released() {
 }
 
 /// Replaces the selection with `f(selected)` by typing it. Without a selection nothing happens;
-/// neither when the ⌘C fallback copied several lines. A pasteboard used by the fallback is
+/// neither when the selection holds a line break or a Tab. A pasteboard used by the fallback is
 /// restored on every path.
 pub fn replace(f: impl FnOnce(&str) -> String, delay_us: u32) {
     wait_modifiers_released();
@@ -138,8 +137,8 @@ pub fn replace(f: impl FnOnce(&str) -> String, delay_us: u32) {
         let pb = NSPasteboard::generalPasteboard();
         // Declared after `pb`, so it restores the pasteboard before `pb` goes away.
         let _restore: Restore;
-        let (text, from_copy) = match ax_selected() {
-            Some(t) => (t, false),
+        let text = match ax_selected() {
+            Some(t) => t,
             None => {
                 let count = pb.changeCount();
                 _restore = Restore {
@@ -154,11 +153,12 @@ pub fn replace(f: impl FnOnce(&str) -> String, delay_us: u32) {
                 }
                 // SAFETY: reading an AppKit constant.
                 let ty = unsafe { NSPasteboardTypeString };
-                let t = pb.stringForType(ty).map(|s| s.to_string());
-                (t.unwrap_or_default(), true)
+                pb.stringForType(ty)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default()
             }
         };
-        if !usable(&text, from_copy) {
+        if !usable(&text) {
             return;
         }
         let out = f(&text);
@@ -200,11 +200,12 @@ mod tests {
     }
 
     #[test]
-    fn copied_text_must_be_one_line() {
-        assert!(usable("ghbdtn", true));
-        assert!(usable("a\nb", false));
-        assert!(!usable("a\nb", true));
-        assert!(!usable("a\r", true));
-        assert!(!usable("", false));
+    fn selection_must_be_one_line_without_tabs() {
+        assert!(usable("ghbdtn"));
+        assert!(usable("ghbdtn vbh"));
+        assert!(!usable("a\nb"));
+        assert!(!usable("a\r"));
+        assert!(!usable("a\tb"));
+        assert!(!usable(""));
     }
 }

@@ -21,7 +21,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use tabswitcher_core::engine::{Action, KeyInput};
-use tabswitcher_core::layout::Lang;
+use tabswitcher_core::layout::{KeyMap, Lang};
 use tabswitcher_core::text;
 
 #[link(name = "Carbon", kind = "framework")]
@@ -231,6 +231,8 @@ fn callback(
 /// `again`: called from a reset path, so refresh once more on the next plain key.
 fn refresh(inner: &Arc<Inner>, st: &mut State, again: bool) {
     st.stale = again;
+    // The layout is re-read below; a stuck flag must not keep retyping keys.
+    inner.switch_pending.store(false, Relaxed);
     let app = frontmost_app();
     if app != st.app {
         lock(&inner.engine).on_reset();
@@ -277,7 +279,32 @@ fn key_down(
         return CallbackResult::Keep;
     };
     let action = lock(&inner.engine).on_key(k, layout, &st.app);
+    if action == Action::None
+        && inner.switch_pending.load(Relaxed)
+        && retype(&k, layout, &inner.keymap)
+    {
+        let steps = inject::plan(
+            0,
+            "",
+            Some((keycode, k.shift, k.caps)),
+            layout,
+            &inner.keymap,
+        );
+        inject::post(&steps, Some(proxy), None, inner.delay_us.load(Relaxed));
+        return CallbackResult::Drop;
+    }
     perform(inner, action, proxy, Some(ev))
+}
+
+/// Right after an automatic switch the system may still type in the old layout: a key that
+/// types a letter (in either layout) is retyped as its char in the cached `layout`.
+fn retype(k: &KeyInput, layout: Lang, km: &KeyMap) -> bool {
+    !(k.cmd || k.ctrl || k.opt)
+        && km.char_for(layout, k.keycode, k.shift).is_some()
+        && [layout, layout.other()].into_iter().any(|l| {
+            km.char_for(l, k.keycode, k.shift)
+                .is_some_and(char::is_alphabetic)
+        })
 }
 
 fn flags_changed(inner: &Arc<Inner>, st: &mut State, proxy: CGEventTapProxy, ev: &CGEvent) {
@@ -403,6 +430,42 @@ fn selection_command(inner: &Arc<Inner>, cmd: Command) {
             inner.switch_layout(l);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(keycode: u16) -> KeyInput {
+        KeyInput {
+            keycode,
+            ..KeyInput::default()
+        }
+    }
+
+    #[test]
+    fn retypes_only_letter_keys_without_modifiers() {
+        let km = KeyMap::us_russian();
+        // `g` (5); `,` (43) is RU `б`, so it is retyped toward EN too.
+        for (k, l) in [(5, Lang::Ru), (5, Lang::En), (43, Lang::En), (43, Lang::Ru)] {
+            assert!(retype(&key(k), l, &km), "{k} {l:?}");
+        }
+        // Digit 1 (18), Space (49), Return (36): same in both layouts or not a char.
+        for k in [18, 49, 36] {
+            assert!(!retype(&key(k), Lang::Ru, &km), "{k}");
+        }
+        let cmd_g = KeyInput {
+            cmd: true,
+            ..key(5)
+        };
+        assert!(!retype(&cmd_g, Lang::Ru, &km));
+        // What gets typed: the key's char in the cached layout, Shift and Caps Lock applied.
+        let caps_g = (5, false, true);
+        assert_eq!(
+            inject::plan(0, "", Some(caps_g), Lang::Ru, &km),
+            [inject::Step::Text("П".encode_utf16().collect())]
+        );
+    }
 }
 
 /// `--features perf`: callback durations in a fixed ring (no allocation in the callback),

@@ -135,6 +135,8 @@ pub(crate) struct Inner {
     pub detector: Detector,
     sources: Sources,
     layout: AtomicU8,
+    /// `switch_layout` updated the cache, but the system may still be in the old layout.
+    pub switch_pending: AtomicBool,
     listener: RwLock<Option<Listener>>,
     store: Mutex<Store>,
     save_failed: AtomicBool,
@@ -162,7 +164,11 @@ impl Inner {
 
     /// Main thread only (TIS).
     pub fn refresh_layout(&self) {
-        self.set_layout(self.sources.current());
+        let cur = self.sources.current();
+        if cur == self.layout() {
+            self.switch_pending.store(false, Relaxed);
+        }
+        self.set_layout(cur);
     }
 
     /// `refresh_layout` on the main queue, for the tap thread.
@@ -177,6 +183,10 @@ impl Inner {
 
     /// Updates the cache now (engine contract) and switches the system layout on the main queue.
     pub fn switch_layout(&self, l: Lang) {
+        // Cleared by `refresh_layout` once the system reports `l` (change notification).
+        if self.layout() != Some(l) {
+            self.switch_pending.store(true, Relaxed);
+        }
         self.set_layout(Some(l));
         self.sources.get(l).select_async();
     }
@@ -284,6 +294,7 @@ impl Service {
             detector: Detector::embedded(),
             sources,
             layout: AtomicU8::new(NO_LAYOUT),
+            switch_pending: AtomicBool::new(false),
             listener: RwLock::new(None),
             store: Mutex::new(store),
             save_failed: AtomicBool::new(false),
