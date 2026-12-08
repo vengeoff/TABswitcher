@@ -358,6 +358,49 @@ fn engine_stops_switching_after_two_undos() {
     assert_eq!(typ(&mut e, &mut layout, "ghbdtn "), Action::None);
 }
 
+trait Import {
+    fn import(&mut self, kind: io::Kind, text: &str, mode: io::Mode) -> io::Report;
+}
+
+impl Import for UserData {
+    fn import(&mut self, kind: io::Kind, text: &str, mode: io::Mode) -> io::Report {
+        let (p, mut r) = parse_import(kind, text);
+        self.apply(p, mode, &mut r).unwrap();
+        r
+    }
+}
+
+#[test]
+fn replace_with_no_valid_rows_changes_nothing() {
+    use crate::io::{Kind, Mode};
+    let mut u = user();
+    u.add_exception("ssh").unwrap();
+    u.set_autoreplace("btw", "by the way").unwrap();
+    u.manual("hello", En);
+    u.take_dirty();
+    let before = out(&u);
+    for (kind, text) in [
+        (Kind::Exceptions, ""),
+        // CSV imported as exceptions: every row has spaces.
+        (Kind::Exceptions, "btw,by the way\nomg,oh my god\n"),
+        // Word list imported as autoreplace / learned.
+        (Kind::Autoreplace, "ssh\ngit\n"),
+        (Kind::Learned, "from,to\nbtw,by the way\n"),
+        (Kind::Learned, "word,lang,count\nab1,en,1\n"),
+    ] {
+        let (p, mut r) = parse_import(kind, text);
+        assert!(p.is_empty(), "{kind:?}: {p:?}");
+        let e = u.apply(p, Mode::Replace, &mut r);
+        assert!(e.is_err(), "{kind:?}");
+    }
+    assert_eq!(out(&u), before);
+    assert!(!u.take_dirty());
+    // Merge with nothing valid is harmless and allowed.
+    let r = u.import(Kind::Exceptions, "", Mode::Merge);
+    assert_eq!(r.added, 0);
+    assert_eq!(out(&u), before);
+}
+
 #[test]
 fn import_merge_replace_and_export_roundtrip() {
     use crate::io::{Kind, Mode};

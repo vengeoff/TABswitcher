@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tabswitcher_core::io;
 use tabswitcher_core::layout::Lang;
-use tabswitcher_core::learn::UserData;
+use tabswitcher_core::learn::{UserData, parse_import};
 use tabswitcher_core::settings::Settings;
 use tabswitcher_core::store::{Store, write_atomic};
 
@@ -235,7 +235,8 @@ impl From<io::Report> for ImportReport {
 /// Service events. Called on the event-tap thread (inside the keyboard callback) or on the
 /// main thread. Implementations must return immediately and must never block: hop to the
 /// main actor asynchronously (`Task { @MainActor in ... }` / `DispatchQueue.main.async`),
-/// never `DispatchQueue.main.sync`, and do not call back into `Core` from here.
+/// never `DispatchQueue.main.sync`. Do not call any `Core` method (including `set_listener`,
+/// `stop`, list reads) from inside a callback: do it from the hopped-to main-actor task.
 #[uniffi::export(with_foreign)]
 pub trait CoreListener: Send + Sync {
     fn on_switch(&self, from: String, to: String, lang: FfiLang);
@@ -251,8 +252,9 @@ fn install(s: &Service, l: Arc<dyn CoreListener>) {
     }));
 }
 
-/// Reads a UTF-8 file and merges it into `user`. The file is read before taking the lock:
-/// the event tap waits on it.
+/// Reads and parses a UTF-8 file, then merges it into `user`. Reading and parsing happen
+/// before taking the lock: the event tap waits on it. A `Replace` with no valid rows is
+/// refused (`Invalid`) and changes nothing.
 fn import_path(
     user: &Mutex<UserData>,
     kind: DataKind,
@@ -262,7 +264,13 @@ fn import_path(
     let text = std::fs::read_to_string(path).map_err(|e| CoreError::Io {
         message: format!("{path}: {e}"),
     })?;
-    Ok(lock(user).import(kind.into(), &text, mode.into()).into())
+    let (parsed, mut r) = parse_import(kind.into(), &text);
+    lock(user)
+        .apply(parsed, mode.into(), &mut r)
+        .map_err(|e| CoreError::Invalid {
+            message: format!("{path}: {e}"),
+        })?;
+    Ok(r.into())
 }
 
 /// Writes the canonical form of one list atomically (temp file next to `path`, then rename).
@@ -282,17 +290,20 @@ fn export_path(user: &Mutex<UserData>, kind: DataKind, path: &str) -> Result<(),
 #[derive(uniffi::Object)]
 pub struct Core {
     dir: PathBuf,
-    service: Mutex<Option<Service>>,
+    /// Arc so calls can clone it out and release this lock before IO or the user lock.
+    service: Mutex<Option<Arc<Service>>>,
     listener: Mutex<Option<Arc<dyn CoreListener>>>,
     warnings: Mutex<Vec<String>>,
 }
 
 impl Core {
+    /// Runs `f` without holding the `service` lock.
     fn with_service<T>(
         &self,
         f: impl FnOnce(&Service) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        f(lock(&self.service).as_ref().ok_or(CoreError::NotRunning)?)
+        let s = lock(&self.service).clone().ok_or(CoreError::NotRunning)?;
+        f(&s)
     }
 
     fn read<T>(&self, f: impl FnOnce(&UserData) -> T) -> Result<T, CoreError> {
@@ -333,13 +344,15 @@ impl Core {
             install(&s, l);
         }
         *lock(&self.warnings) = s.warnings().to_vec();
-        *g = Some(s);
+        *g = Some(Arc::new(s));
         Ok(())
     }
 
     /// Stops the tap and saves. Call on the main thread. No-op if not running.
     pub fn stop(&self) -> Result<(), CoreError> {
-        // Released before joining the tap thread, so a listener calling into Core cannot deadlock.
+        // Released before joining the tap thread, so a listener calling into Core cannot
+        // deadlock. A call still holding a clone keeps the stopped service until it returns;
+        // its drop runs the idempotent stop again.
         let s = lock(&self.service).take();
         if let Some(s) = s {
             s.stop()?;
@@ -355,7 +368,7 @@ impl Core {
     pub fn layout(&self) -> Option<FfiLang> {
         lock(&self.service)
             .as_ref()
-            .and_then(Service::layout)
+            .and_then(|s| s.layout())
             .map(Into::into)
     }
 
@@ -365,6 +378,7 @@ impl Core {
     }
 
     /// While stopped, read from disk (defaults if that fails; the error goes to `warnings()`).
+    /// The stopped path keeps the `service` lock so a concurrent `start()` cannot race it.
     pub fn settings(&self) -> FfiSettings {
         let g = lock(&self.service);
         if let Some(s) = g.as_ref() {
@@ -382,10 +396,12 @@ impl Core {
         }
     }
 
-    /// Applies and saves. While stopped, writes the store directly.
+    /// Applies and saves. While stopped, writes the store directly (holding the `service` lock
+    /// so a concurrent `start()` cannot race the write).
     pub fn set_settings(&self, settings: FfiSettings) -> Result<(), CoreError> {
         let g = lock(&self.service);
-        if let Some(s) = g.as_ref() {
+        if let Some(s) = g.clone() {
+            drop(g);
             return Ok(s.set_settings(settings.into())?);
         }
         let store = Store::new(self.dir.clone());
@@ -474,6 +490,10 @@ impl Core {
     }
 
     /// Imports a UTF-8 TXT (exceptions) or CSV (autoreplace, learned) file and saves.
+    /// `Replace` with no valid rows throws `Invalid` and leaves the list untouched. Learned
+    /// rows are imported even with learning off (explicit user action); they pass the same
+    /// privacy filter as loaded rows. `ImportError.line == 0` marks a row rejected after
+    /// parsing (privacy filter or the learned-words cap).
     pub fn import_file(
         &self,
         kind: DataKind,
@@ -494,8 +514,9 @@ impl Core {
     /// Replaces the listener; kept across stop/start. See `CoreListener` for threading rules.
     pub fn set_listener(&self, listener: Arc<dyn CoreListener>) {
         *lock(&self.listener) = Some(listener.clone());
-        if let Some(s) = lock(&self.service).as_ref() {
-            install(s, listener);
+        let s = lock(&self.service).clone();
+        if let Some(s) = s {
+            install(&s, listener);
         }
     }
 }
@@ -547,6 +568,14 @@ mod tests {
             let out = std::fs::read_to_string(p("out")).unwrap();
             assert_eq!(std::fs::read_to_string(p("again")).unwrap(), out);
             assert!(!out.is_empty() && r.added > 0, "{kind:?}");
+        }
+        assert_eq!(lock(&u).exceptions(), vec!["git".to_string(), "ssh".into()]);
+
+        // Replace with an empty or wrong-kind file is refused and wipes nothing.
+        for text in ["", "btw,by the way\nomg,oh my god\n"] {
+            std::fs::write(p("in"), text).unwrap();
+            let e = import_path(&u, DataKind::Exceptions, &p("in"), ImportMode::Replace);
+            assert!(matches!(e, Err(CoreError::Invalid { .. })), "{e:?}");
         }
         assert_eq!(lock(&u).exceptions(), vec!["git".to_string(), "ssh".into()]);
 

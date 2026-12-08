@@ -40,6 +40,55 @@ fn ix(l: Lang) -> usize {
     l as usize
 }
 
+/// Valid rows of one list, ready for `UserData::apply`.
+#[derive(Debug, PartialEq)]
+pub enum Parsed {
+    Exceptions(Vec<String>),
+    Autoreplace(Vec<(String, String)>),
+    Learned(Vec<(String, Lang, u32)>),
+}
+
+impl Parsed {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Parsed::Exceptions(v) => v.is_empty(),
+            Parsed::Autoreplace(v) => v.is_empty(),
+            Parsed::Learned(v) => v.is_empty(),
+        }
+    }
+}
+
+/// First step of an import, needs no lock: parses `text` (the list's file format). Learned
+/// rows go through the same privacy filter as loaded ones; rows rejected there are reported
+/// with line 0 (the reader keeps no line numbers for rows it parsed).
+pub fn parse_import(kind: io::Kind, text: &str) -> (Parsed, io::Report) {
+    match kind {
+        io::Kind::Exceptions => {
+            let (v, r) = io::read_words(text);
+            (Parsed::Exceptions(v), r)
+        }
+        io::Kind::Autoreplace => {
+            let (v, r) = io::read_pairs(text);
+            (Parsed::Autoreplace(v), r)
+        }
+        io::Kind::Learned => {
+            let (rows, mut r) = io::read_learned(text);
+            let mut v = Vec::new();
+            for (w, l, c) in rows {
+                if storable(&w, l) {
+                    v.push((w, l, c));
+                } else {
+                    r.errors.push((
+                        0,
+                        format!("\"{w}\": must be {MIN_CHARS}-{MAX_CHARS} letters of its language"),
+                    ));
+                }
+            }
+            (Parsed::Learned(v), r)
+        }
+    }
+}
+
 impl UserData {
     /// Loaded rows go through the same rules as live ones; non-conforming rows are skipped.
     pub fn from_data(d: &Data) -> UserData {
@@ -167,67 +216,75 @@ impl UserData {
         v
     }
 
-    /// Imports one list from its file format (`text`) with `io::merge` semantics. Learned rows
-    /// go through the same privacy filter and cap as loaded ones; rows rejected there are
-    /// reported with line 0 (the reader keeps no line numbers for parsed rows).
-    pub fn import(&mut self, kind: io::Kind, text: &str, mode: io::Mode) -> io::Report {
-        let report = match kind {
-            io::Kind::Exceptions => {
-                let (new, mut r) = io::read_words(text);
-                let mut cur = self.exceptions();
-                io::merge(&mut cur, new, String::clone, mode, &mut r);
-                self.exceptions = cur.into_iter().collect();
-                r
-            }
-            io::Kind::Autoreplace => {
-                let (new, mut r) = io::read_pairs(text);
-                let mut cur = self.autoreplace_pairs();
-                io::merge(&mut cur, new, |p| p.0.clone(), mode, &mut r);
-                self.autoreplace = cur.into_iter().collect();
-                r
-            }
-            io::Kind::Learned => {
-                let (rows, mut r) = io::read_learned(text);
-                let mut new = Vec::new();
-                for (w, l, c) in rows {
-                    if storable(&w, l) {
-                        new.push((w, l, c));
-                    } else {
-                        r.errors.push((
-                            0,
-                            format!(
-                                "\"{w}\": must be {MIN_CHARS}-{MAX_CHARS} letters of its language"
-                            ),
-                        ));
-                    }
-                }
-                let mut cur = self.learned_rows();
-                io::merge(
-                    &mut cur,
-                    new,
-                    |(w, l, _)| format!("{w} {}", ix(*l)),
-                    mode,
-                    &mut r,
-                );
-                if cur.len() > LEARNED_CAP {
-                    // Only new rows can exceed the cap: they are appended after the existing ones.
-                    let over = cur.len() - LEARNED_CAP;
-                    cur.truncate(LEARNED_CAP);
-                    r.added = r.added.saturating_sub(over);
-                    r.errors.push((
-                        0,
-                        format!("{over} row(s) over the {LEARNED_CAP}-word limit"),
-                    ));
-                }
-                self.learned = Default::default();
-                for (w, l, c) in cur {
-                    self.learned[ix(l)].insert(w, c);
-                }
-                r
+    /// Second (locked) step of an import, after `parse_import`. Same semantics as `io::merge`:
+    /// an existing key keeps its value and counts as a duplicate; `Replace` clears the list
+    /// first. A `Replace` with no valid rows is refused without changes, so a bad, empty or
+    /// wrong-kind file never wipes a list. Learned rows over `LEARNED_CAP` are reported with
+    /// line 0. Works with learning off: an import is an explicit user action, not typing.
+    pub fn apply(
+        &mut self,
+        parsed: Parsed,
+        mode: io::Mode,
+        r: &mut io::Report,
+    ) -> Result<(), String> {
+        let replace = matches!(mode, io::Mode::Replace);
+        if replace && parsed.is_empty() {
+            return Err(format!(
+                "no valid rows ({} invalid), the list was left unchanged",
+                r.errors.len()
+            ));
+        }
+        let mut count = |fresh: bool| {
+            if fresh {
+                r.added += 1;
+            } else {
+                r.duplicates += 1;
             }
         };
+        let mut over = 0;
+        match parsed {
+            Parsed::Exceptions(v) => {
+                if replace {
+                    self.exceptions.clear();
+                }
+                v.into_iter().for_each(|w| count(self.exceptions.insert(w)));
+            }
+            Parsed::Autoreplace(v) => {
+                if replace {
+                    self.autoreplace.clear();
+                }
+                for (f, t) in v {
+                    let fresh = !self.autoreplace.contains_key(&f);
+                    if fresh {
+                        self.autoreplace.insert(f, t);
+                    }
+                    count(fresh);
+                }
+            }
+            Parsed::Learned(v) => {
+                if replace {
+                    self.learned.iter_mut().for_each(HashMap::clear);
+                }
+                for (w, l, c) in v {
+                    if self.learned[ix(l)].contains_key(&w) {
+                        count(false);
+                    } else if self.learned_len() < LEARNED_CAP {
+                        self.learned[ix(l)].insert(w, c);
+                        count(true);
+                    } else {
+                        over += 1;
+                    }
+                }
+            }
+        }
+        if over > 0 {
+            r.errors.push((
+                0,
+                format!("{over} row(s) over the {LEARNED_CAP}-word limit"),
+            ));
+        }
         self.dirty = true;
-        report
+        Ok(())
     }
 
     /// One list in its canonical file format.

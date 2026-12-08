@@ -27,3 +27,6 @@ for f in tabswitcher.swift tabswitcherFFI.h module.modulemap libtabswitcher.a; d
     test -s "$OUT/$f" || { echo "missing $OUT/$f" >&2; exit 1; }
     echo "$PWD/$OUT/$f"
 done
+
+swiftc -typecheck -I "$OUT" "$OUT/tabswitcher.swift"
+echo "swiftc -typecheck: OK"
