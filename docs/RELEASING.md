@@ -7,9 +7,9 @@ A release is a tag. Pushing `vMAJOR.MINOR.PATCH` runs `.github/workflows/release
 2. Signs it with Developer ID and the hardened runtime when the signing secrets exist, otherwise ad hoc.
 3. Packs `TabSwitcher-<version>.dmg` with `scripts/dmg.sh`, then signs, notarizes and staples the DMG when signed.
 4. Generates `appcast.xml` with Sparkle's `generate_appcast` (from the pinned, checksum-verified Sparkle release) when the Sparkle keys exist.
-5. Creates the GitHub Release with the DMG and its `.sha256`. Unsigned builds get a note on how to open them.
+5. Creates the GitHub Release with the DMG, its `.sha256` and, when generated, `appcast.xml`. Unsigned builds get a note on how to open them.
 6. Prints the filled Homebrew cask in the log and in the job summary.
-7. Deploys `site/` plus `appcast.xml` to GitHub Pages. Without both, Pages is not touched.
+7. Calls `.github/workflows/pages.yml`, which deploys `site/` plus the latest release's `appcast.xml` to GitHub Pages. The same workflow runs on every push to `main` that changes `site/`, so a site edit keeps the appcast.
 
 ```sh
 git tag v0.2.0
@@ -25,7 +25,7 @@ Every secret and variable below is optional. Without them the workflow still pub
 - Settings > Pages > Build and deployment > Source: **GitHub Actions**.
 - Settings > Environments > `github-pages` > Deployment branches and tags: add a **tag** rule `v*`. The default rule allows only the default branch, so a deploy from a tag is rejected.
 
-The feed URL is derived from the repository: `https://<owner>.github.io/<repo>/appcast.xml`. Each deploy replaces the whole Pages site.
+The feed URL is derived from the repository: `https://<owner>.github.io/<repo>/appcast.xml`. Each deploy replaces the whole Pages site; `pages.yml` downloads `appcast.xml` from the latest release every time.
 
 ### Sparkle update keys
 
