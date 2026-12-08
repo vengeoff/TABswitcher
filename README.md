@@ -11,6 +11,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+## App
+
+The Xcode project is generated from `app/project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen) and is not committed. Its pre-build phase runs `scripts/build.sh` (Rust library + Swift bindings).
+
+```sh
+brew install xcodegen
+cd app && xcodegen generate
+xcodebuild -project TABswitcher.xcodeproj -scheme TABswitcher -configuration Debug -destination 'platform=macOS,arch=arm64' build
+```
+
+Local builds are signed ad hoc, so macOS may ask for Accessibility and Input Monitoring again after a rebuild.
+
 ## Manual smoke test of the input layer
 
 ```sh

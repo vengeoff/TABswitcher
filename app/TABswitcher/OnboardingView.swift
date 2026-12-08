@@ -1,0 +1,69 @@
+import SwiftUI
+
+struct OnboardingView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("TABswitcher нужны два разрешения").font(.title2.weight(.semibold))
+                Text("Они нужны, чтобы заметить слово, набранное не в той раскладке, и перепечатать его. Нажатия клавиш не сохраняются и никуда не отправляются.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            step("Мониторинг ввода", "Позволяет видеть нажатия клавиш.",
+                 granted: model.inputMonitoring, pane: "Privacy_ListenEvent")
+            step("Универсальный доступ", "Позволяет стереть слово и напечатать исправленное.",
+                 granted: model.accessibility, pane: "Privacy_Accessibility")
+
+            if model.permitted, let error = model.error {
+                ErrorText(error)
+            } else {
+                Text("Включите TABswitcher в обоих списках. Окно закроется само, когда всё будет готово.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(28)
+        .frame(width: 460)
+        .task {
+            // Runs only while the window is open: SwiftUI cancels it on close.
+            while !Task.isCancelled {
+                model.refreshPermissions()
+                if model.permitted {
+                    model.start()
+                    if model.running { dismissWindow(id: "onboarding") }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func step(_ title: String, _ detail: String, granted: Bool, pane: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(granted ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                .font(.title3)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).foregroundStyle(.secondary)
+                if granted {
+                    Text("Разрешено").foregroundStyle(.secondary)
+                } else {
+                    Button("Открыть Системные настройки") {
+                        model.requestPermissions()
+                        let url = "x-apple.systempreferences:com.apple.preference.security?\(pane)"
+                        NSWorkspace.shared.open(URL(string: url)!)
+                    }
+                    .padding(.top, 4)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(title): \(granted ? "разрешено" : "не разрешено")")
+    }
+}

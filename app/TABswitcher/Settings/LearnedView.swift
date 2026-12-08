@@ -1,0 +1,60 @@
+import SwiftUI
+
+extension Learned: Identifiable {
+    public var id: String { "\(lang.badge):\(word)" }
+}
+
+struct LearnedView: View {
+    @Environment(AppModel.self) private var model
+    @State private var items: [Learned] = []
+    @State private var selection = Set<String>()
+    @State private var confirmClear = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: model.binding(\.learning)) {
+                Text("Учиться на моих исправлениях")
+                Text("Выученные слова хранятся только на этом Mac.")
+            }
+            Table(items, selection: $selection) {
+                TableColumn("Слово", value: \.word)
+                TableColumn("Язык") { Text($0.lang.badge) }.width(60)
+                TableColumn("Раз") { Text("\($0.count)").monospacedDigit() }.width(60)
+            }
+            .onDeleteCommand(perform: forget)
+            .overlay {
+                if items.isEmpty { Text("Пока ничего не выучено").foregroundStyle(.secondary) }
+            }
+            HStack {
+                Button("Забыть", action: forget).disabled(selection.isEmpty)
+                Spacer()
+                Button("Очистить всё…") { confirmClear = true }.disabled(items.isEmpty)
+            }
+            if let error = model.error { ErrorText(error) }
+        }
+        .padding(20)
+        .onAppear(perform: reload)
+        .confirmationDialog("Очистить всё выученное?", isPresented: $confirmClear) {
+            Button("Очистить", role: .destructive) {
+                model.attempt { try model.core.clearLearned() }
+                reload()
+            }
+        } message: {
+            Text("Будут удалены все выученные слова (\(items.count)). Отменить это нельзя.")
+        }
+    }
+
+    private func reload() {
+        items = (try? model.core.learned()) ?? items
+    }
+
+    private func forget() {
+        model.attempt {
+            for item in items where selection.contains(item.id) {
+                try model.core.forgetLearned(word: item.word, lang: item.lang)
+            }
+        }
+        selection = []
+        reload()
+    }
+}

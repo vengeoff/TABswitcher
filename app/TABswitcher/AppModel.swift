@@ -1,0 +1,160 @@
+import AppKit
+import SwiftUI
+
+struct Switch: Identifiable {
+    let id = UUID()
+    let from: String
+    let to: String
+    let lang: FfiLang
+}
+
+extension FfiLang {
+    var badge: String { self == .en ? "EN" : "RU" }
+}
+
+/// Owns the Rust core. All core calls happen on the main actor.
+@MainActor @Observable
+final class AppModel {
+    let core = Core()
+    private(set) var settings: FfiSettings
+    private(set) var running = false
+    private(set) var layout: FfiLang?
+    /// Last switches, memory only.
+    private(set) var recent: [Switch] = []
+    private(set) var accessibility = false
+    private(set) var inputMonitoring = false
+    /// Notes from the last load; cleared by the user in Settings.
+    var warnings: [String] = []
+    /// The last failed core call, shown inline.
+    var error: String?
+    var hud = UserDefaults.standard.object(forKey: "hud") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(hud, forKey: "hud") }
+    }
+    @ObservationIgnored private let hudPanel = HUD()
+    @ObservationIgnored private var asked = false
+
+    var permitted: Bool { accessibility && inputMonitoring }
+
+    var symbol: String {
+        !running ? "exclamationmark.triangle" : settings.enabled ? "keyboard" : "pause.rectangle"
+    }
+
+    var statusText: String {
+        !running ? "TABswitcher не работает" : settings.enabled ? "TABswitcher включён" : "TABswitcher на паузе"
+    }
+
+    init() {
+        #if DEBUG
+        Hotkey.selfCheck()
+        #endif
+        settings = core.settings()
+        core.setListener(listener: Listener(self))
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [core] _ in
+            // Saves the learned words.
+            try? core.stop()
+        }
+        refreshPermissions()
+        if permitted { start() }
+    }
+
+    func refreshPermissions() {
+        accessibility = core.hasAccessibility()
+        inputMonitoring = core.hasInputMonitoring()
+    }
+
+    /// Shows the system prompts once per launch; they also add the app to the Privacy lists.
+    func requestPermissions() {
+        guard !asked else { return }
+        asked = true
+        core.requestPermissions()
+    }
+
+    func start() {
+        do {
+            try core.start()
+            error = nil
+        } catch {
+            self.error = describe(error)
+        }
+        running = core.isRunning()
+        layout = core.layout()
+        settings = core.settings()
+        warnings = core.warnings()
+    }
+
+    func update(_ change: (inout FfiSettings) -> Void) {
+        var s = settings
+        change(&s)
+        attempt {
+            try core.setSettings(settings: s)
+            settings = s
+        }
+    }
+
+    func binding<T>(_ key: WritableKeyPath<FfiSettings, T>) -> Binding<T> {
+        Binding(get: { self.settings[keyPath: key] }, set: { v in self.update { $0[keyPath: key] = v } })
+    }
+
+    /// Runs a core call and records its error for inline display.
+    @discardableResult
+    func attempt(_ call: () throws -> Void) -> Bool {
+        do {
+            try call()
+            error = nil
+            return true
+        } catch {
+            self.error = describe(error)
+            return false
+        }
+    }
+
+    fileprivate func didSwitch(from: String, to: String, lang: FfiLang) {
+        recent.insert(Switch(from: from, to: to, lang: lang), at: 0)
+        if recent.count > 5 { recent.removeLast() }
+        layout = lang
+        if hud { hudPanel.show(word: to, lang: lang) }
+    }
+
+    fileprivate func didChangeLayout(_ lang: FfiLang) { layout = lang }
+
+    /// The pause hotkey changed `enabled` inside the core.
+    fileprivate func didPause() { settings = core.settings() }
+}
+
+func describe(_ error: Error) -> String {
+    switch error as? CoreError {
+    case .NotRunning: "TABswitcher не запущен: сначала выдайте разрешения."
+    case .NotMainThread: "Внутренняя ошибка: вызов не из главного потока."
+    case .MissingLayout(let name):
+        "Нужны английская и русская раскладки (Системные настройки > Клавиатура > Источники ввода). \(name)"
+    case .TapFailed: "Не удалось подключиться к клавиатуре. Проверьте разрешения «Мониторинг ввода» и «Универсальный доступ»."
+    case .Io(let message): "Ошибка чтения или записи файла: \(message)"
+    case .Invalid(let message): "Неверные данные: \(message)"
+    case nil: error.localizedDescription
+    }
+}
+
+/// Called on the event-tap thread: returns at once and hops to the main actor.
+/// Never calls back into `Core` from here.
+private final class Listener: CoreListener, @unchecked Sendable {
+    private weak var model: AppModel?
+
+    init(_ model: AppModel) { self.model = model }
+
+    func onSwitch(from: String, to: String, lang: FfiLang) {
+        let m = model
+        Task { @MainActor in m?.didSwitch(from: from, to: to, lang: lang) }
+    }
+
+    func onLayout(lang: FfiLang) {
+        let m = model
+        Task { @MainActor in m?.didChangeLayout(lang) }
+    }
+
+    func onPaused(paused: Bool) {
+        let m = model
+        Task { @MainActor in m?.didPause() }
+    }
+}
