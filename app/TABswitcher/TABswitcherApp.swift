@@ -20,7 +20,7 @@ struct TABswitcherApp: App {
         .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView().environment(model)
+            SettingsView(updaterEnabled: updater != nil).environment(model)
         }
 
         Window("Разрешения TABswitcher", id: "onboarding") {

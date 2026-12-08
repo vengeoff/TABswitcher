@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: write # create the GitHub Release
     outputs:
@@ -34,6 +34,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Toolchain versions
+        run: xcodebuild -version && swift --version
 
       # rustup, not Homebrew rust: Homebrew's std is built for the newest macOS only.
       - name: Rust toolchain
@@ -100,14 +103,18 @@ jobs:
             exit 0
           fi
 
+          umask 077
           KEYCHAIN=$RUNNER_TEMP/signing.keychain-db
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV" # the cleanup step deletes it
+          P12=$RUNNER_TEMP/cert.p12
+          trap 'rm -f "$P12"' EXIT
           KEYCHAIN_PASSWORD=$(uuidgen)
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          echo "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/cert.p12"
+          echo "$DEVELOPER_ID_P12" | base64 --decode > "$P12"
+          security import "$P12" -k "$KEYCHAIN" -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$P12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
           IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/"Developer ID Application/ { print $2; exit }')
@@ -116,7 +123,6 @@ jobs:
             exit 1
           fi
           echo "IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
 
           # Inside out, as Sparkle's documentation prescribes; no --deep.
           sign() { codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" -s "$IDENTITY" "$@"; }
@@ -139,7 +145,10 @@ jobs:
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
         run: |
           codesign --force --timestamp --keychain "$KEYCHAIN" -s "$IDENTITY" "dist/$DMG"
-          auth=(--apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD")
+          # The password goes to the temporary keychain once, not into every submit's argv.
+          xcrun notarytool store-credentials notary --apple-id "$NOTARY_APPLE_ID" \
+            --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --keychain "$KEYCHAIN"
+          auth=(--keychain-profile notary --keychain "$KEYCHAIN")
           result=$(xcrun notarytool submit "dist/$DMG" "${auth[@]}" --wait --output-format json)
           echo "$result"
           if [ "$(plutil -extract status raw -o - - <<< "$result")" != Accepted ]; then
@@ -188,6 +197,10 @@ jobs:
           if [ "$UPDATER" != true ]; then cask=$(grep -v 'auto_updates' <<< "$cask"); fi
           echo "$cask"
           printf '### Homebrew cask (Casks/tabswitcher.rb in your tap)\n\n```ruby\n%s\n```\n' "$cask" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove signing keychain
+        if: always()
+        run: if [ -n "$KEYCHAIN" ]; then security delete-keychain "$KEYCHAIN" || true; fi
 
       - name: Pages content
         id: pages

@@ -55,12 +55,7 @@ struct MenuBarView: View {
 
             Divider()
 
-            if let updater {
-                Button("Проверить обновления…") {
-                    NSApp.activate()
-                    updater.checkForUpdates(nil)
-                }
-            }
+            if let updater { CheckForUpdatesButton(updater: updater) }
 
             HStack {
                 Button("Настройки…") { showSettings(tab: nil) }
@@ -101,6 +96,21 @@ struct MenuBarView: View {
         } else {
             Text("Исправляет слова, набранные не в той раскладке.").foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Sparkle's documented SwiftUI pattern: the item is disabled while a check is already running.
+struct CheckForUpdatesButton: View {
+    let updater: SPUStandardUpdaterController
+    @State private var canCheck = false
+
+    var body: some View {
+        Button("Проверить обновления…") {
+            NSApp.activate()
+            updater.checkForUpdates(nil)
+        }
+        .disabled(!canCheck)
+        .onReceive(updater.updater.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
     }
 }
 

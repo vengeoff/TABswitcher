@@ -2,7 +2,7 @@
 
 A release is a tag. Pushing `vMAJOR.MINOR.PATCH` runs `.github/workflows/release.yml`:
 
-1. Builds the Release app on `macos-15` with rustup's stable toolchain and `MACOSX_DEPLOYMENT_TARGET=14.0`, and fails if the Rust library contains objects for a newer macOS.
+1. Builds the Release app on `macos-26` (the runner label must provide Xcode 26 or newer; the log prints the versions) with rustup's stable toolchain and `MACOSX_DEPLOYMENT_TARGET=14.0`, and fails if the Rust library contains objects for a newer macOS.
    `CFBundleShortVersionString` is the tag without `v`, `CFBundleVersion` is the workflow run number.
 2. Signs it with Developer ID and the hardened runtime when the signing secrets exist, otherwise ad hoc.
 3. Packs `TABswitcher-<version>.dmg` with `scripts/dmg.sh`, then signs, notarizes and staples the DMG when signed.
@@ -56,6 +56,10 @@ Needs a paid Apple Developer account. All five secrets must be set, otherwise th
 | `NOTARY_PASSWORD` | an app-specific password from account.apple.com > Sign-In and Security |
 
 The workflow imports the certificate into a temporary keychain, signs Sparkle's helpers and the app with `--options runtime --timestamp`, notarizes the DMG with `xcrun notarytool submit --wait` and staples it.
+
+Auto-updates effectively require Developer ID signing: an ad hoc build changes its cdhash on every release, so macOS resets Input Monitoring and Accessibility after each update.
+
+Do not rename `release.yml`: `CFBundleVersion` is the workflow run number, a rename resets it and breaks Sparkle's version ordering (or switch to a tag-derived build number first).
 
 Local builds are ad hoc signed with the hardened runtime off: with it, library validation refuses the ad hoc signed `Sparkle.framework`.
 

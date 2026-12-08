@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
+    let updaterEnabled: Bool
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -13,7 +14,7 @@ struct SettingsView: View {
             needsCore(LearnedView()).tabItem { Label("Обучение", systemImage: "character.book.closed") }.tag("learned")
             AppsView().tabItem { Label("Приложения", systemImage: "app.badge") }.tag("apps")
             needsCore(ImportExportView()).tabItem { Label("Импорт", systemImage: "square.and.arrow.down") }.tag("import")
-            AboutView().tabItem { Label("О программе", systemImage: "info.circle") }.tag("about")
+            AboutView(updaterEnabled: updaterEnabled).tabItem { Label("О программе", systemImage: "info.circle") }.tag("about")
         }
         .frame(width: 720, height: 480)
     }

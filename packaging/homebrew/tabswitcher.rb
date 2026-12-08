@@ -5,7 +5,8 @@ cask "tabswitcher" do
   version "__VERSION__"
   sha256 "__SHA256__"
 
-  url "https://github.com/__OWNER__/__REPO__/releases/download/v#{version}/TABswitcher-#{version}.dmg"
+  url "https://github.com/__OWNER__/__REPO__/releases/download/v#{version}/TABswitcher-#{version}.dmg",
+      verified: "github.com/__OWNER__/__REPO__/"
   name "TABswitcher"
   desc "Fixes text typed in the wrong keyboard layout (EN/RU)"
   homepage "https://__OWNER__.github.io/__REPO__/"

@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct AboutView: View {
+    let updaterEnabled: Bool
+
+    private var privacy: String {
+        let network = updaterEnabled ? "В сеть обращается только для проверки обновлений (Sparkle)." : "В сеть не обращается."
+        return "Бесплатная программа с открытым исходным кодом. \(network) Нажатия клавиш не записываются и никуда не отправляются. Выученные слова хранятся только на этом Mac."
+    }
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -11,7 +17,7 @@ struct AboutView: View {
             Section {
                 LabeledContent("Версия", value: version)
                 LabeledContent("Лицензия", value: "MIT")
-                Text("Бесплатная программа с открытым исходным кодом. В сеть обращается только для проверки обновлений (Sparkle). Нажатия клавиш не записываются и никуда не отправляются. Выученные слова хранятся только на этом Mac.")
+                Text(privacy)
                     .foregroundStyle(.secondary)
             }
             Section("Данные") {
