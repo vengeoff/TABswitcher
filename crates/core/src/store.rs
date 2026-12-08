@@ -42,15 +42,15 @@ impl Store {
     /// Missing dir/files give defaults. A file that cannot be parsed as a whole is moved to
     /// `<name>.corrupt-<unix ts>` and defaults are used. Bad CSV/TXT rows are skipped.
     pub fn load(&self) -> std::io::Result<Data> {
-        let settings = match self.read("settings.toml")? {
+        let mut warnings = Vec::new();
+        let settings = match self.read("settings.toml", &mut warnings)? {
             Some(t) => toml::from_str(&t).unwrap_or_else(|_| {
-                self.quarantine("settings.toml");
+                self.quarantine("settings.toml", &mut warnings);
                 Settings::default()
             }),
             None => Settings::default(),
         };
-        let mut warnings = Vec::new();
-        let exceptions = match self.read("exceptions.txt")? {
+        let exceptions = match self.read("exceptions.txt", &mut warnings)? {
             Some(t) => self.checked("exceptions.txt", &t, io::read_words, &mut warnings),
             None => {
                 let merged = format!("{DEFAULT_EXCEPTIONS_EN}\n{DEFAULT_EXCEPTIONS_RU}");
@@ -81,7 +81,7 @@ impl Store {
         parse: fn(&str) -> (Vec<T>, io::Report),
         warnings: &mut Vec<String>,
     ) -> std::io::Result<Vec<T>> {
-        Ok(match self.read(name)? {
+        Ok(match self.read(name, warnings)? {
             Some(t) => self.checked(name, &t, parse, warnings),
             None => Vec::new(),
         })
@@ -107,8 +107,25 @@ impl Store {
         items
     }
 
-    /// Copies the file to `<name>.bak-<unix ts>[-n]`, never overwriting. Returns the backup name.
+    /// Copies the file to `<name>.bak-<unix ts>[-n]`, never overwriting. Returns the backup name;
+    /// if the newest existing backup already holds the same bytes, that one.
     fn backup(&self, name: &str) -> Option<String> {
+        let prefix = format!("{name}.bak-");
+        let newest = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let f = e.ok()?.file_name().into_string().ok()?;
+                let rest = f.strip_prefix(&prefix)?;
+                let (ts, n) = rest.split_once('-').unwrap_or((rest, "0"));
+                Some(((ts.parse::<u64>().ok()?, n.parse::<u32>().ok()?), f))
+            })
+            .max();
+        if let Some((_, f)) = newest
+            && fs::read(self.dir.join(&f)).ok() == Some(fs::read(self.dir.join(name)).ok()?)
+        {
+            return Some(f);
+        }
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -138,27 +155,28 @@ impl Store {
     }
 
     /// None if the file is missing; invalid UTF-8 quarantines the file and gives None.
-    fn read(&self, name: &str) -> std::io::Result<Option<String>> {
+    fn read(&self, name: &str, warnings: &mut Vec<String>) -> std::io::Result<Option<String>> {
         match fs::read_to_string(self.dir.join(name)) {
             Ok(t) => Ok(Some(t)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                self.quarantine(name);
+                self.quarantine(name, warnings);
                 Ok(None)
             }
             Err(e) => Err(e),
         }
     }
 
-    fn quarantine(&self, name: &str) {
+    fn quarantine(&self, name: &str, warnings: &mut Vec<String>) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        let q = format!("{name}.corrupt-{ts}");
         // Best effort: if the rename fails the next save overwrites the bad file anyway.
-        let _ = fs::rename(
-            self.dir.join(name),
-            self.dir.join(format!("{name}.corrupt-{ts}")),
-        );
+        warnings.push(match fs::rename(self.dir.join(name), self.dir.join(&q)) {
+            Ok(()) => format!("{name}: unreadable, moved to {q}; defaults used"),
+            Err(e) => format!("{name}: unreadable, defaults used (could not move it aside: {e})"),
+        });
     }
 
     fn write(&self, name: &str, text: &str) -> std::io::Result<()> {
@@ -274,6 +292,16 @@ mod tests {
             "{names:?}"
         );
         assert!(!dir.join("settings.toml").exists());
+        assert_eq!(d.warnings.len(), 2, "{:?}", d.warnings);
+        for f in ["settings.toml", "learned.csv"] {
+            assert!(
+                d.warnings
+                    .iter()
+                    .any(|w| w.starts_with(&format!("{f}: unreadable, moved to {f}.corrupt-"))),
+                "{:?}",
+                d.warnings
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -297,19 +325,33 @@ mod tests {
             .find(|p| p.to_string_lossy().contains("learned.csv.bak-"))
             .expect("backup");
         assert_eq!(fs::read_to_string(bak).unwrap(), orig);
-        // second load must not overwrite the first backup
+        let baks = || {
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("learned.csv.bak-")
+                })
+                .count()
+        };
+        // Same bytes again: the existing backup is reused.
         Store::new(dir.clone()).load().unwrap();
-        let n = fs::read_dir(&dir)
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("learned.csv.bak-")
-            })
-            .count();
-        assert_eq!(n, 2);
+        assert_eq!(baks(), 1);
+        // Changed file: a new backup, the first one is not overwritten.
+        fs::write(
+            dir.join("learned.csv"),
+            "word,lang,count
+bad,yy,1
+",
+        )
+        .unwrap();
+        Store::new(dir.clone()).load().unwrap();
+        assert_eq!(baks(), 2);
+        Store::new(dir.clone()).load().unwrap();
+        assert_eq!(baks(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 
