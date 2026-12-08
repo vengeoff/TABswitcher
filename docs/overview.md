@@ -1,4 +1,4 @@
-# TABswitcher — аналог Punto Switcher для macOS (Apple Silicon), Rust + SwiftUI
+# Tab Switcher — аналог Punto Switcher для macOS (Apple Silicon), Rust + SwiftUI
 
 ## Context
 

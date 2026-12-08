@@ -25,8 +25,8 @@ struct SettingsView: View {
             content
         } else {
             ContentUnavailableView(
-                "TABswitcher не запущен", systemImage: "pause.rectangle",
-                description: Text("Списки можно редактировать, когда TABswitcher запущен.")
+                "Tab Switcher не запущен", systemImage: "pause.rectangle",
+                description: Text("Списки можно редактировать, когда Tab Switcher запущен.")
             )
         }
     }

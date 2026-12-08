@@ -55,8 +55,8 @@ jobs:
           fi
           {
             echo "VERSION=$VERSION"
-            echo "DMG=TABswitcher-$VERSION.dmg"
-            echo "APP=$PWD/app/build/Build/Products/Release/TABswitcher.app"
+            echo "DMG=TabSwitcher-$VERSION.dmg"
+            echo "APP=$PWD/app/build/Build/Products/Release/Tab Switcher.app"
           } >> "$GITHUB_ENV"
 
       - name: Build
@@ -183,20 +183,20 @@ jobs:
           (cd dist && shasum -a 256 "$DMG" > "$DMG.sha256")
           notes="Requires macOS 14 or later on Apple Silicon."
           if [ "$SIGNED" != true ]; then
-            notes+=$'\n\n**Unsigned build.** macOS will refuse to open it with a double click: right-click TABswitcher.app → Open → Open (once).'
+            notes+=$'\n\n**Unsigned build.** macOS will refuse to open it with a double click: right-click Tab Switcher.app → Open → Open (once).'
           fi
           gh release create "$TAG" "dist/$DMG" "dist/$DMG.sha256" --verify-tag \
-            --title "TABswitcher $VERSION" --notes "$notes" --generate-notes
+            --title "Tab Switcher $VERSION" --notes "$notes" --generate-notes
 
       - name: Homebrew cask
         run: |
           sha=$(cut -d ' ' -f 1 "dist/$DMG.sha256")
           cask=$(sed -e '/^#/d' -e "s/__VERSION__/$VERSION/" -e "s/__SHA256__/$sha/" \
-            -e "s/__OWNER__/$OWNER/g" -e "s/__REPO__/$REPO_NAME/g" packaging/homebrew/tabswitcher.rb)
+            -e "s/__OWNER__/$OWNER/g" -e "s/__REPO__/$REPO_NAME/g" packaging/homebrew/tab-switcher.rb)
           # Without Sparkle the app cannot update itself, so `brew upgrade` must do it.
           if [ "$UPDATER" != true ]; then cask=$(grep -v 'auto_updates' <<< "$cask"); fi
           echo "$cask"
-          printf '### Homebrew cask (Casks/tabswitcher.rb in your tap)\n\n```ruby\n%s\n```\n' "$cask" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Homebrew cask (Casks/tab-switcher.rb in your tap)\n\n```ruby\n%s\n```\n' "$cask" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove signing keychain
         if: always()

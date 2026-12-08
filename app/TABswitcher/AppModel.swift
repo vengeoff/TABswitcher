@@ -44,7 +44,7 @@ final class AppModel {
     }
 
     var statusText: String {
-        !running ? "TABswitcher не работает" : settings.enabled ? "TABswitcher включён" : "TABswitcher на паузе"
+        !running ? "Tab Switcher не работает" : settings.enabled ? "Tab Switcher включён" : "Tab Switcher на паузе"
     }
 
     init() {
@@ -122,7 +122,7 @@ func failure(_ call: () throws -> Void) -> String? {
 
 func describe(_ error: Error) -> String {
     switch error as? CoreError {
-    case .NotRunning: "TABswitcher не запущен: сначала выдайте разрешения."
+    case .NotRunning: "Tab Switcher не запущен: сначала выдайте разрешения."
     case .NotMainThread: "Внутренняя ошибка: вызов не из главного потока."
     case .MissingLayout(let name):
         "Нужны английская и русская раскладки (Системные настройки > Клавиатура > Источники ввода). \(name)"

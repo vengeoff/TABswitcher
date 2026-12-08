@@ -1,4 +1,4 @@
-# TABswitcher
+# Tab Switcher
 
 > Free, open-source (MIT) Punto Switcher alternative for macOS 14+ on Apple Silicon. Fixes text typed in the wrong keyboard layout (Russian and English, for example `ghbdtn` becomes `привет`) and switches the layout. Rust core, native SwiftUI menu-bar app. The site is in Russian.
 
@@ -7,7 +7,7 @@
 - Learns locally: two undos of a correction stop it for that word; two manual conversions make it automatic.
 - Imports and exports dictionaries: exceptions as TXT (one word per line, `#` comments), autoreplace as CSV `from,to`, learned words as CSV `word,lang,count`.
 - Needs Input Monitoring (to see keystrokes) and Accessibility (to erase and retype the word). Keystrokes are not logged or sent. The only network access is the optional Sparkle update check in release builds.
-- Install: DMG from GitHub Releases, or `brew install --cask __OWNER__/tap/tabswitcher`.
+- Install: DMG from GitHub Releases, or `brew install --cask __OWNER__/tap/tab-switcher`.
 - Not available for Intel Macs. Only Russian and English layouts in version 1.
 
 ## Links

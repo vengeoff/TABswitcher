@@ -5,7 +5,7 @@ A release is a tag. Pushing `vMAJOR.MINOR.PATCH` runs `.github/workflows/release
 1. Builds the Release app on `macos-26` (the runner label must provide Xcode 26 or newer; the log prints the versions) with rustup's stable toolchain and `MACOSX_DEPLOYMENT_TARGET=14.0`, and fails if the Rust library contains objects for a newer macOS.
    `CFBundleShortVersionString` is the tag without `v`, `CFBundleVersion` is the workflow run number.
 2. Signs it with Developer ID and the hardened runtime when the signing secrets exist, otherwise ad hoc.
-3. Packs `TABswitcher-<version>.dmg` with `scripts/dmg.sh`, then signs, notarizes and staples the DMG when signed.
+3. Packs `TabSwitcher-<version>.dmg` with `scripts/dmg.sh`, then signs, notarizes and staples the DMG when signed.
 4. Generates `appcast.xml` with Sparkle's `generate_appcast` (from the pinned, checksum-verified Sparkle release) when the Sparkle keys exist.
 5. Creates the GitHub Release with the DMG and its `.sha256`. Unsigned builds get a note on how to open them.
 6. Prints the filled Homebrew cask in the log and in the job summary.
@@ -68,9 +68,9 @@ Local builds are ad hoc signed with the hardened runtime off: with it, library v
 The workflow does not push to a tap, because that needs a token with write access to another repository. After a release:
 
 1. Create the repository `<owner>/homebrew-tap` once.
-2. Copy the cask from the release run's summary to `Casks/tabswitcher.rb` in it and commit.
+2. Copy the cask from the release run's summary to `Casks/tab-switcher.rb` in it and commit.
 
-Users install with `brew install --cask <owner>/tap/tabswitcher`. The template is `packaging/homebrew/tabswitcher.rb`; the workflow drops `auto_updates true` from builds without the updater, so `brew upgrade` updates them.
+Users install with `brew install --cask <owner>/tap/tab-switcher`. The template is `packaging/homebrew/tab-switcher.rb`; the workflow drops `auto_updates true` from builds without the updater, so `brew upgrade` updates them.
 
 To automate it later: create a fine-grained token with Contents read/write on the tap only, store it as a secret, and add a step that commits the filled cask to the tap.
 
@@ -80,6 +80,10 @@ To automate it later: create a fine-grained token with Contents read/write on th
 cd app && xcodegen generate
 xcodebuild -project TABswitcher.xcodeproj -scheme TABswitcher -configuration Release \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath build build
-cd .. && scripts/dmg.sh app/build/Build/Products/Release/TABswitcher.app dist/TABswitcher.dmg
-hdiutil verify dist/TABswitcher.dmg
+cd .. && scripts/dmg.sh "app/build/Build/Products/Release/Tab Switcher.app" dist/TabSwitcher.dmg
+hdiutil verify dist/TabSwitcher.dmg
 ```
+
+## Internal names that stay `TABswitcher`
+
+The product is "Tab Switcher", but the bundle id `io.github.tabswitcher.TABswitcher`, the `~/Library/Application Support/TABswitcher` directory, the Rust crate and library names (`tabswitcher-core`, `tabswitcher-mac`, `libtabswitcher`, the UniFFI module) and the Xcode target and scheme keep their old spelling: changing the bundle id or data directory would reset users' macOS permissions and orphan their data, and the rest would only churn files.

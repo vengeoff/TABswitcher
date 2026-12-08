@@ -54,7 +54,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.tabswitcher.TABswitcher
-        PRODUCT_NAME: TABswitcher
+        PRODUCT_NAME: Tab Switcher
         INFOPLIST_FILE: TABswitcher/Info.plist
         CODE_SIGN_ENTITLEMENTS: TABswitcher/TABswitcher.entitlements
         # Off for ad-hoc builds: with it, library validation refuses the ad-hoc signed

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs an app into a compressed DMG with an /Applications shortcut for drag-and-drop install.
-# Usage: scripts/dmg.sh <path/to/TABswitcher.app> <out.dmg>
+# Usage: scripts/dmg.sh <path/to/Tab Switcher.app> <out.dmg>
 # Overwrites <out.dmg> if it exists.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ ln -s /Applications "$STAGE/Applications"
 mkdir -p "$(dirname "$OUT")"
 # hdiutil sometimes fails with "Resource busy" on CI runners; a retry is the usual fix.
 for attempt in 1 2 3; do
-    if hdiutil create -volname TABswitcher -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT"; then
+    if hdiutil create -volname "Tab Switcher" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT"; then
         exit 0
     fi
     echo "hdiutil create failed (attempt $attempt), retrying" >&2

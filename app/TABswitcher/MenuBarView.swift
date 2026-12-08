@@ -10,7 +10,7 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("TABswitcher").font(.headline)
+                Text("Tab Switcher").font(.headline)
                 Spacer()
                 if model.running {
                     if let lang = model.layout {
@@ -86,7 +86,7 @@ struct MenuBarView: View {
                         NSApp.activate()
                     }
                 } else {
-                    ErrorText(model.startError ?? "TABswitcher не запущен.")
+                    ErrorText(model.startError ?? "Tab Switcher не запущен.")
                     Button("Повторить запуск", action: model.start)
                 }
             }

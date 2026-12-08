@@ -23,7 +23,7 @@ struct TABswitcherApp: App {
             SettingsView(updaterEnabled: updater != nil).environment(model)
         }
 
-        Window("Разрешения TABswitcher", id: "onboarding") {
+        Window("Разрешения Tab Switcher", id: "onboarding") {
             OnboardingView().environment(model)
         }
         .windowResizability(.contentSize)

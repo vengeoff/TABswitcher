@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Политика конфиденциальности TABswitcher</title>
-<meta name="description" content="Какие данные TABswitcher хранит на вашем Mac и что отправляет в сеть: нажатия клавиш не записываются и не отправляются, сеть нужна только для проверки обновлений.">
+<title>Политика конфиденциальности Tab Switcher</title>
+<meta name="description" content="Какие данные Tab Switcher хранит на вашем Mac и что отправляет в сеть: нажатия клавиш не записываются и не отправляются, сеть нужна только для проверки обновлений.">
 <link rel="canonical" href="https://__OWNER__.github.io/__REPO__/privacy.html">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
@@ -12,8 +12,8 @@
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <meta property="og:type" content="article">
 <meta property="og:locale" content="ru_RU">
-<meta property="og:site_name" content="TABswitcher">
-<meta property="og:title" content="Политика конфиденциальности TABswitcher">
+<meta property="og:site_name" content="Tab Switcher">
+<meta property="og:title" content="Политика конфиденциальности Tab Switcher">
 <meta property="og:description" content="Нажатия клавиш не записываются и не отправляются. Сеть нужна только для проверки обновлений.">
 <meta property="og:url" content="https://__OWNER__.github.io/__REPO__/privacy.html">
 <meta property="og:image" content="https://__OWNER__.github.io/__REPO__/assets/og.png">
@@ -24,9 +24,9 @@
 <a class="skip" href="#main">Перейти к содержанию</a>
 
 <header class="top">
-  <a class="brand" href="./" aria-label="TABswitcher, на главную">
+  <a class="brand" href="./" aria-label="Tab Switcher, на главную">
     <img src="assets/icon.svg" width="28" height="28" alt="">
-    <span>TABswitcher</span>
+    <span>Tab Switcher</span>
   </a>
   <nav aria-label="Разделы">
     <a href="./#install">Установка</a>
@@ -39,7 +39,7 @@
   <h1>Политика конфиденциальности</h1>
   <p class="updated">Действует с 8 декабря 2026 года.</p>
 
-  <p>TABswitcher не собирает данные о вас. У программы нет аккаунтов, аналитики, телеметрии и отчётов о сбоях. Ниже описано всё, что она хранит и что передаёт.</p>
+  <p>Tab Switcher не собирает данные о вас. У программы нет аккаунтов, аналитики, телеметрии и отчётов о сбоях. Ниже описано всё, что она хранит и что передаёт.</p>
 
   <h2>Нажатия клавиш</h2>
   <p>Чтобы заметить слово в неправильной раскладке, программа видит нажатия клавиш (разрешение «Мониторинг ввода»). Нажатия не записываются в журналы и никуда не отправляются. В памяти программа держит текущее и предыдущее слово (предыдущее нужно, чтобы исправить его или отменить исправление хоткеем) и короткий список последних исправлений для меню. Пока обучение включено, в памяти также есть счётчики для слов, которых нет в словаре, не больше чем для 10&nbsp;000 слов. Ничего из этого не сохраняется при выходе из программы.</p>
@@ -63,7 +63,7 @@
   <p>Ядро программы не обращается к сети. Единственное сетевое действие: проверка обновлений через <a href="https://sparkle-project.org">Sparkle</a> в релизных сборках с GitHub:</p>
   <ul>
     <li>На втором запуске программа спрашивает, проверять ли обновления автоматически. Проверку можно выключить и запускать вручную из меню («Проверить обновления…»).</li>
-    <li>При проверке Sparkle скачивает файл <code>appcast.xml</code> с сайта проекта на GitHub Pages. В запросе уходит то, что отправляет Sparkle: название и версия программы в заголовке User-Agent, который система может дополнить версией macOS. Как при любом обращении к сайту, сервер видит ваш IP-адрес. Анонимную статистику о системе Sparkle по умолчанию не отправляет, и в TABswitcher она не включена.</li>
+    <li>При проверке Sparkle скачивает файл <code>appcast.xml</code> с сайта проекта на GitHub Pages. В запросе уходит то, что отправляет Sparkle: название и версия программы в заголовке User-Agent, который система может дополнить версией macOS. Как при любом обращении к сайту, сервер видит ваш IP-адрес. Анонимную статистику о системе Sparkle по умолчанию не отправляет, и в Tab Switcher она не включена.</li>
     <li>Если вы согласились на обновление, DMG скачивается с GitHub Releases.</li>
   </ul>
   <p>Сборки, собранные из исходного кода, не содержат Sparkle и не обращаются к сети совсем.</p>

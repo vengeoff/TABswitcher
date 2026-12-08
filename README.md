@@ -1,4 +1,4 @@
-# TABswitcher
+# Tab Switcher
 
 A Punto Switcher alternative for macOS: automatically fixes text typed in the wrong keyboard layout (EN/RU). Rust core with a SwiftUI app on top.
 
@@ -6,12 +6,12 @@ A Punto Switcher alternative for macOS: automatically fixes text typed in the wr
 
 Requires macOS 14 (Sonoma) or later on Apple Silicon.
 
-- **DMG:** download `TABswitcher-<version>.dmg` from the [Releases](../../releases) page, open it and drag TABswitcher to Applications.
-- **Homebrew:** `brew install --cask <owner>/tap/tabswitcher`, where `<owner>` is the GitHub account that publishes the tap (see [docs/RELEASING.md](docs/RELEASING.md)).
+- **DMG:** download `TabSwitcher-<version>.dmg` from the [Releases](../../releases) page, open it and drag Tab Switcher to Applications.
+- **Homebrew:** `brew install --cask <owner>/tap/tab-switcher`, where `<owner>` is the GitHub account that publishes the tap (see [docs/RELEASING.md](docs/RELEASING.md)).
 
-If the release notes say **unsigned build**, macOS blocks the first launch with a double click. Right-click TABswitcher.app in Applications, choose Open, then Open again. This is needed once.
+If the release notes say **unsigned build**, macOS blocks the first launch with a double click. Right-click Tab Switcher.app in Applications, choose Open, then Open again. This is needed once.
 
-On first launch TABswitcher asks for Input Monitoring and Accessibility (System Settings > Privacy & Security).
+On first launch Tab Switcher asks for Input Monitoring and Accessibility (System Settings > Privacy & Security).
 
 ## Privacy
 

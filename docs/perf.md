@@ -27,7 +27,7 @@ Baselines measured on the same machine:
 | Swift: AppKit + Carbon loaded, `NSWorkspace.frontmostApplication`, idle run loop | 10.6 MB | 2.5 MB |
 | Same + `TISCreateInputSourceList` (enabled layouts) | 18.9 MB | - |
 | Minimal SwiftUI `MenuBarExtra` app (one `Text`) | 73.7 MB | 14 MB |
-| TABswitcher app, onboarding, window closed | 86.8 MB | 22 MB |
+| Tab Switcher app, onboarding, window closed | 86.8 MB | 22 MB |
 | `examples/tap` service (Rust core + tap) | 31.2 MB | 5.7 MB |
 
 - The SwiftUI shell alone is about 74 MB RSS / 14 MB footprint. The app adds about 13 MB RSS / 8 MB footprint on top (Rust static library, models, views). The 25 MB RSS target cannot be met by any SwiftUI app; this is a decision for the controller (re-define the target as `phys_footprint`, or move the menu-bar shell to AppKit).

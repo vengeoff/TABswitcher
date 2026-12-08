@@ -7,7 +7,7 @@ struct OnboardingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("TABswitcher нужны два разрешения").font(.title2.weight(.semibold))
+                Text("Tab Switcher нужны два разрешения").font(.title2.weight(.semibold))
                 Text("Они нужны, чтобы заметить слово, набранное не в той раскладке, и перепечатать его. Нажатия клавиш не записываются и никуда не отправляются. Выученные слова хранятся только на этом Mac.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -21,9 +21,9 @@ struct OnboardingView: View {
             if model.permitted, let error = model.startError {
                 ErrorText(error)
                 // macOS often lets a running process create the event tap only after a relaunch.
-                Button("Перезапустить TABswitcher", action: relaunch)
+                Button("Перезапустить Tab Switcher", action: relaunch)
             } else {
-                Text("Включите TABswitcher в обоих списках. Окно закроется само, когда всё будет готово.")
+                Text("Включите Tab Switcher в обоих списках. Окно закроется само, когда всё будет готово.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -71,7 +71,7 @@ struct OnboardingView: View {
                         NSWorkspace.shared.open(URL(string: url)!)
                     }
                     .padding(.top, 4)
-                    Text("Переключатель уже включён, а статус не меняется? Удалите TABswitcher из списка кнопкой «−» и включите снова: после обновления или пересборки macOS считает приложение новым.")
+                    Text("Переключатель уже включён, а статус не меняется? Удалите Tab Switcher из списка кнопкой «−» и включите снова: после обновления или пересборки macOS считает приложение новым.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

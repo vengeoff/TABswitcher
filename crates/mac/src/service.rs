@@ -67,7 +67,7 @@ impl std::fmt::Display for ServiceError {
             ServiceError::Layout(m) => f.write_str(m),
             ServiceError::Store(e) => write!(f, "cannot load user data: {e}"),
             ServiceError::Tap => f.write_str(
-                "cannot create the event tap: allow TABswitcher in System Settings > \
+                "cannot create the event tap: allow Tab Switcher in System Settings > \
                  Privacy & Security > Accessibility and Input Monitoring",
             ),
             ServiceError::NotMainThread => f.write_str(

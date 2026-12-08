@@ -9,7 +9,7 @@ struct AppsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("В этих приложениях TABswitcher ничего не исправляет.").foregroundStyle(.secondary)
+            Text("В этих приложениях Tab Switcher ничего не исправляет.").foregroundStyle(.secondary)
             List(excluded, id: \.self, selection: $selection) { id in
                 HStack(spacing: 8) {
                     Image(nsImage: icon(id)).resizable().frame(width: 20, height: 20).accessibilityHidden(true)

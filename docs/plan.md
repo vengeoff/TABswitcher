@@ -1,4 +1,4 @@
-# TABswitcher — implementation plan
+# Tab Switcher — implementation plan
 
 Обзор, мотивация и функции: `docs/overview.md`. Этот файл — задачи с точными интерфейсами. Каждая задача самодостаточна; значения и сигнатуры отсюда использовать дословно.
 
@@ -39,7 +39,7 @@ pub enum Action {
 
 ### Task 1: Workspace scaffold + CI
 
-Files: `Cargo.toml` (workspace, `resolver = "3"`, members `crates/core`, `crates/mac`, `tools/build-models`), `crates/core/{Cargo.toml,src/lib.rs}`, `crates/mac/{Cargo.toml,src/lib.rs}`, `tools/build-models/{Cargo.toml,src/main.rs}` (prints usage, nothing else), `.gitignore` (`/target`, `.superpowers/`, `.DS_Store`, `app/build/`, `app/Generated/`, `*.xcodeproj/xcuserdata`), `rust-toolchain.toml` is NOT added (Homebrew toolchain), `.github/workflows/ci.yml`, `README.md` (one paragraph + build commands), `LICENSE` (MIT, copyright "TABswitcher contributors").
+Files: `Cargo.toml` (workspace, `resolver = "3"`, members `crates/core`, `crates/mac`, `tools/build-models`), `crates/core/{Cargo.toml,src/lib.rs}`, `crates/mac/{Cargo.toml,src/lib.rs}`, `tools/build-models/{Cargo.toml,src/main.rs}` (prints usage, nothing else), `.gitignore` (`/target`, `.superpowers/`, `.DS_Store`, `app/build/`, `app/Generated/`, `*.xcodeproj/xcuserdata`), `rust-toolchain.toml` is NOT added (Homebrew toolchain), `.github/workflows/ci.yml`, `README.md` (one paragraph + build commands), `LICENSE` (MIT, copyright "Tab Switcher contributors").
 
 - Package names: `tabswitcher-core` (lib name `tabswitcher_core`), `tabswitcher-mac` (lib name `tabswitcher`), `build-models`.
 - Workspace `[profile.release]`: `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `panic = "abort"`, `strip = true`.
@@ -289,7 +289,7 @@ Files: `app/project.yml` (XcodeGen), `app/TABswitcher/{TABswitcherApp.swift, App
 
 ### Task 12: Release pipeline
 
-Files: `.github/workflows/release.yml`, `scripts/dmg.sh`, `packaging/homebrew/tabswitcher.rb`, Sparkle integration in app (`SPUStandardUpdaterController`, `SUFeedURL` = `https://<owner>.github.io/TABswitcher/appcast.xml` as a build setting placeholder `APPCAST_URL`), `docs/RELEASING.md`.
+Files: `.github/workflows/release.yml`, `scripts/dmg.sh`, `packaging/homebrew/tab-switcher.rb`, Sparkle integration in app (`SPUStandardUpdaterController`, `SUFeedURL` = `https://<owner>.github.io/tab-switcher/appcast.xml` as a build setting placeholder `APPCAST_URL`), `docs/RELEASING.md`.
 
 - On tag `v*`: build Release on `macos-15`, sign with Developer ID if secrets `DEVELOPER_ID_P12`, `DEVELOPER_ID_PASSWORD`, `NOTARY_*` exist (else ad-hoc `codesign -s -`), notarize + staple when signed, `scripts/dmg.sh` builds DMG with `hdiutil` (app + /Applications symlink), upload to GitHub Release, generate appcast with Sparkle `generate_appcast` using `SPARKLE_ED_PRIVATE_KEY` secret, push to `gh-pages`.
 - Homebrew cask template pointing at the release DMG URL with `sha256` placeholder updated by the workflow.

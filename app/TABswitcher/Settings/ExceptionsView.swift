@@ -14,7 +14,7 @@ struct ExceptionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Слова, которые TABswitcher никогда не исправляет.").foregroundStyle(.secondary)
+            Text("Слова, которые Tab Switcher никогда не исправляет.").foregroundStyle(.secondary)
             HStack {
                 TextField("Новое слово", text: $newWord).onSubmit(add)
                 Button("Добавить", action: add).disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
