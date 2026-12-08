@@ -42,6 +42,9 @@ pub fn normalize_word(s: &str) -> Result<String, String> {
         Err(format!("longer than {MAX_WORD_CHARS} chars"))
     } else if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
         Err("whitespace or control character".into())
+    } else if s.contains([',', ';']) {
+        // Never part of a typed word; also makes a CSV imported as a word list fail as a whole.
+        Err("contains a separator (',' or ';')".into())
     } else {
         Ok(s.to_lowercase())
     }
@@ -305,12 +308,24 @@ mod tests {
 
     #[test]
     fn pairs_header_quotes_errors() {
-        let text = "from,to\n\"a,b\",\"x \"\"y\"\"\"\nnoto\nfoo,bar\nFoo,baz\n,empty\n";
+        let text =
+            "from,to\n\"a.b\",\"x \"\"y\"\"\"\nnoto\nfoo,bar\nFoo,baz\n,empty\n\"c,d\",sep\n";
         let (p, r) = read_pairs(text);
-        assert_eq!(p, vec![(s("a,b"), s("x \"y\"")), (s("foo"), s("bar"))]);
+        assert_eq!(p, vec![(s("a.b"), s("x \"y\"")), (s("foo"), s("bar"))]);
         assert_eq!(r.duplicates, 1);
         let lines: Vec<usize> = r.errors.iter().map(|e| e.0).collect();
-        assert_eq!(lines, vec![3, 6]);
+        assert_eq!(lines, vec![3, 6, 7]);
+    }
+
+    #[test]
+    fn separators_rejected_in_words() {
+        for w in ["from,to", "a;b", "word,lang,count"] {
+            assert!(normalize_word(w).is_err(), "{w}");
+        }
+        // A CSV read as a word list has no valid rows at all.
+        let (w, r) = read_words("from,to\nbtw,by_the_way\nomg,wow\n");
+        assert!(w.is_empty());
+        assert_eq!(r.errors.len(), 3);
     }
 
     #[test]

@@ -572,7 +572,7 @@ mod tests {
         assert_eq!(lock(&u).exceptions(), vec!["git".to_string(), "ssh".into()]);
 
         // Replace with an empty or wrong-kind file is refused and wipes nothing.
-        for text in ["", "btw,by the way\nomg,oh my god\n"] {
+        for text in ["", "from,to\nbtw,by the way\nomg,wow\n"] {
             std::fs::write(p("in"), text).unwrap();
             let e = import_path(&u, DataKind::Exceptions, &p("in"), ImportMode::Replace);
             assert!(matches!(e, Err(CoreError::Invalid { .. })), "{e:?}");

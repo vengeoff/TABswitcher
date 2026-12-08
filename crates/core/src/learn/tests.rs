@@ -383,6 +383,9 @@ fn replace_with_no_valid_rows_changes_nothing() {
         (Kind::Exceptions, ""),
         // CSV imported as exceptions: every row has spaces.
         (Kind::Exceptions, "btw,by the way\nomg,oh my god\n"),
+        // A real autoreplace / learned export (with header) imported as exceptions.
+        (Kind::Exceptions, &u.export(Kind::Autoreplace)),
+        (Kind::Exceptions, &u.export(Kind::Learned)),
         // Word list imported as autoreplace / learned.
         (Kind::Autoreplace, "ssh\ngit\n"),
         (Kind::Learned, "from,to\nbtw,by the way\n"),
